@@ -141,7 +141,7 @@ export function AiFlyerView({ products, initialData, storeName, contactLine }: A
   const [priceText, setPriceText] = useState('Rp 15.000 / pcs');
   const [promo, setPromo] = useState('FRESH FROM OVEN');
   const [orderInfo, setOrderInfo] = useState('Ready Stock & Open PO · Bisa QRIS');
-  const [contact, setContact] = useState(contactLine || '@maniskala.id');
+  const [contact, setContact] = useState(contactLine || '@buyanoor');
   const [sellingPoints, setSellingPoints] = useState('');
   const [ratio, setRatio] = useState<FlyerRatio>('4:5');
   const [theme, setTheme] = useState<FlyerTheme>('caramel');
@@ -299,7 +299,7 @@ export function AiFlyerView({ products, initialData, storeName, contactLine }: A
     ctx.fillText(orderInfo || 'Ready Stock & Open PO', dims.w / 2, footerY + 34);
     ctx.fillStyle = t.text;
     ctx.font = '700 21px sans-serif';
-    ctx.fillText(contact || '@maniskala.id', dims.w / 2, footerY + 66);
+    ctx.fillText(contact || '@buyanoor', dims.w / 2, footerY + 66);
   }, [flyerMode, name, priceText, promo, orderInfo, contact, ratio, theme, photoImg, storeName]);
 
   const loadImageAsReference = async (src: string, fallbackMime = 'image/jpeg') => {
@@ -457,7 +457,7 @@ export function AiFlyerView({ products, initialData, storeName, contactLine }: A
   };
 
   const handleDownloadPng = () => {
-    const slug = (name.trim() || 'flyer-maniskala').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const slug = (name.trim() || 'flyer-buyanoor').toLowerCase().replace(/[^a-z0-9]+/g, '-');
     const link = document.createElement('a');
     if (flyerMode === 'ai') {
       if (!aiFlyerUrl) return;

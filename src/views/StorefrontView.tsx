@@ -203,7 +203,7 @@ export function StorefrontView({
               <div className="rounded-3xl overflow-hidden border border-[#EAE0D2] h-full min-h-[260px] lg:min-h-[380px]">
                 <img
                   src={BAKERY_ASSETS.hero}
-                  alt="Koleksi cookies dan puding ManisKala.id"
+                  alt="Koleksi cookies dan puding BuyaNoor"
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
                 />
@@ -370,12 +370,26 @@ export function StorefrontView({
 
                 {confirmed.paymentMethod === 'qris' && (
                   <div className="bg-[#FDFBF7] border border-[#EAE0D2] rounded-2xl p-4 flex flex-col items-center gap-3">
-                    <p className="text-xs font-semibold text-[#231A16]">Scan QRIS untuk Pembayaran</p>
-                    <QRCodeSVG
-                      value={`QRIS|${config.storeName.toUpperCase()}|ORD:${confirmed.orderNumber}|AMT:${confirmed.total}`}
-                      size={170}
-                      level="M"
-                    />
+                    <p className="text-xs font-semibold text-[#231A16]">
+                      Scan QRIS untuk Pembayaran
+                    </p>
+                    {config.qrisImageUrl ? (
+                      <img
+                        src={config.qrisImageUrl}
+                        alt={`QRIS resmi ${config.storeName}`}
+                        className="w-52 h-auto max-h-64 object-contain rounded-xl bg-white p-2 border border-[#EAE0D2]"
+                      />
+                    ) : (
+                      <QRCodeSVG
+                        value={`QRIS|${config.storeName.toUpperCase()}|ORD:${confirmed.orderNumber}|AMT:${confirmed.total}`}
+                        size={170}
+                        level="M"
+                      />
+                    )}
+                    <p className="text-[11px] text-[#6B5B53]">
+                      Pastikan nominal transfer sesuai total{' '}
+                      <span className="font-semibold text-[#231A16]">{formatRp(confirmed.total)}</span> lalu konfirmasi via WhatsApp.
+                    </p>
                   </div>
                 )}
 

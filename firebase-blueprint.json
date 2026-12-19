@@ -143,6 +143,7 @@
         "promoText": { "type": "string", "maxLength": 160 },
         "deliveryNote": { "type": "string", "maxLength": 240 },
         "isStoreOpen": { "type": "boolean" },
+        "qrisImageUrl": { "type": "string", "maxLength": 250000 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["storeName", "whatsappNumber", "instagramHandle", "promoText", "deliveryNote", "isStoreOpen", "updatedAt"]
@@ -155,6 +156,8 @@
         "defaultLowStock": { "type": "number" },
         "soundEnabled": { "type": "boolean" },
         "seededDemo": { "type": "boolean" },
+        "sheetsWebhookUrl": { "type": "string", "maxLength": 500 },
+        "sheetsAutoSync": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["defaultLowStock", "soundEnabled", "seededDemo", "updatedAt"]

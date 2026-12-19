@@ -26,6 +26,7 @@ interface PosViewProps {
   products: PublicProduct[];
   transactions: TransactionRecord[];
   storeName: string;
+  qrisImageUrl?: string;
   onConfirmPayment: (payload: {
     customerName: string;
     items: OrderItem[];
@@ -39,6 +40,7 @@ export function PosView({
   products,
   transactions,
   storeName,
+  qrisImageUrl,
   onConfirmPayment,
   onOpenReceipt,
 }: PosViewProps) {
@@ -421,29 +423,54 @@ export function PosView({
               </p>
             </div>
 
-            <div className="flex justify-center py-2">
-              <div className="p-3 bg-white border border-[#EAE0D2] rounded-xl">
-                <QRCodeSVG
-                  value={`QRIS|${storeName.toUpperCase()}|AMT:${cartTotal}|TS:${Date.now()}`}
-                  size={188}
-                  level="M"
-                />
+            <div className="flex flex-col items-center gap-2 py-1">
+              <div className="p-3 bg-white border border-[#EAE0D2] rounded-xl flex items-center justify-center">
+                {qrisImageUrl ? (
+                  <img
+                    src={qrisImageUrl}
+                    alt={`QRIS resmi ${storeName}`}
+                    className="w-52 h-auto max-h-64 object-contain rounded-lg"
+                  />
+                ) : (
+                  <QRCodeSVG
+                    value={`QRIS|${storeName.toUpperCase()}|AMT:${cartTotal}|TS:${Date.now()}`}
+                    size={188}
+                    level="M"
+                  />
+                )}
               </div>
+              {qrisImageUrl && (
+                <span className="text-[11px] font-semibold text-emerald-800">
+                  QRIS Statis Merchant Aktif
+                </span>
+              )}
             </div>
 
             <p className="text-xs text-[#6B5B53]">
-              Scan menggunakan GoPay, OVO, DANA, ShopeePay, atau Mobile Banking. Kode QR dirender lokal tanpa bergantung layanan luar.
+              {qrisImageUrl
+                ? 'Pelanggan dapat scan langsung dari GoPay, OVO, DANA, ShopeePay, atau Mobile Banking sesuai nominal di atas.'
+                : 'Kode QR lokal sementara. Unggah gambar QRIS asli merchant Anda di tab Pengaturan agar pembayaran masuk langsung ke rekening toko.'}
             </p>
 
-            <button
-              type="button"
-              disabled={submitting}
-              onClick={() => handleCheckout('qris')}
-              className="w-full py-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
-            >
-              <CheckCircle2 className="w-4 h-4" />
-              {submitting ? 'Memproses...' : 'Konfirmasi Lunas & Simpan'}
-            </button>
+            <div className="space-y-2">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => handleCheckout('qris')}
+                className="w-full py-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                {submitting ? 'Memproses...' : 'Konfirmasi Lunas & Cetak Struk'}
+              </button>
+              <button
+                type="button"
+                onClick={openDraftReceipt}
+                className="w-full py-2.5 rounded-xl border border-[#EAE0D2] bg-white hover:bg-[#F7F1E7] text-[#231A16] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Receipt className="w-3.5 h-3.5" />
+                Cetak / Preview Draft Struk
+              </button>
+            </div>
           </div>
         </div>
       )}

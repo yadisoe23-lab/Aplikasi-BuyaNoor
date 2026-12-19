@@ -45,7 +45,14 @@ interface DashboardViewProps {
   seeding: boolean;
 }
 
-type PeriodKey = 'today' | '7d' | '30d' | 'all';
+type PeriodKey = 'today' | '7d' | '30d' | 'quarter' | 'semester' | 'year' | 'multi' | 'all';
+
+const QUARTER_MONTH_RANGES: Record<number, { start: number; end: number; label: string }> = {
+  1: { start: 0, end: 2, label: 'Q1 (Jan–Mar)' },
+  2: { start: 3, end: 5, label: 'Q2 (Apr–Jun)' },
+  3: { start: 6, end: 8, label: 'Q3 (Jul–Sep)' },
+  4: { start: 9, end: 11, label: 'Q4 (Okt–Des)' },
+};
 
 const CATEGORY_COLORS: Record<string, string> = {
   Cookies: '#C26D1F',
@@ -64,26 +71,85 @@ export function DashboardView({
   onSeedDemo,
   seeding,
 }: DashboardViewProps) {
+  const currentYear = new Date().getFullYear();
+  const currentQuarter = Math.floor(new Date().getMonth() / 3) + 1;
+  const currentSemester = new Date().getMonth() < 6 ? 1 : 2;
+
   const [period, setPeriod] = useState<PeriodKey>('30d');
+  const [selectedYear, setSelectedYear] = useState<number>(currentYear);
+  const [selectedQuarter, setSelectedQuarter] = useState<number>(currentQuarter);
+  const [selectedSemester, setSelectedSemester] = useState<1 | 2>(currentSemester);
+  const [startYear, setStartYear] = useState<number>(currentYear - 1);
+  const [endYear, setEndYear] = useState<number>(currentYear);
+
+  const availableYears = useMemo(() => {
+    const set = new Set<number>([currentYear, currentYear - 1, currentYear - 2]);
+    transactions.forEach((tx) => {
+      const d = toDateObj(tx.createdAt);
+      if (d) set.add(d.getFullYear());
+    });
+    return Array.from(set).sort((a, b) => b - a);
+  }, [transactions, currentYear]);
+
+  const periodRangeLabel = useMemo(() => {
+    if (period === 'today') return 'Hari Ini';
+    if (period === '7d') return '7 Hari Terakhir';
+    if (period === '30d') return '30 Hari Terakhir';
+    if (period === 'quarter') return `${QUARTER_MONTH_RANGES[selectedQuarter].label} ${selectedYear}`;
+    if (period === 'semester') return `Semester ${selectedSemester} (${selectedSemester === 1 ? 'Jan–Jun' : 'Jul–Des'}) ${selectedYear}`;
+    if (period === 'year') return `Tahun ${selectedYear}`;
+    if (period === 'multi') {
+      const lo = Math.min(startYear, endYear);
+      const hi = Math.max(startYear, endYear);
+      return `Multi-Tahun ${lo}–${hi}`;
+    }
+    return 'Semua Periode';
+  }, [period, selectedQuarter, selectedSemester, selectedYear, startYear, endYear]);
 
   const filteredTx = useMemo(() => {
     if (period === 'all') return transactions;
     const now = new Date();
-    const start = new Date();
+    let start: Date;
+    let end: Date | null = null;
+
     if (period === 'today') {
+      start = new Date(now);
       start.setHours(0, 0, 0, 0);
     } else if (period === '7d') {
+      start = new Date(now);
       start.setDate(now.getDate() - 6);
       start.setHours(0, 0, 0, 0);
-    } else {
+    } else if (period === '30d') {
+      start = new Date(now);
       start.setDate(now.getDate() - 29);
       start.setHours(0, 0, 0, 0);
+    } else if (period === 'quarter') {
+      const qRange = QUARTER_MONTH_RANGES[selectedQuarter];
+      start = new Date(selectedYear, qRange.start, 1, 0, 0, 0, 0);
+      end = new Date(selectedYear, qRange.end + 1, 0, 23, 59, 59, 999);
+    } else if (period === 'semester') {
+      const sStart = selectedSemester === 1 ? 0 : 6;
+      const sEnd = selectedSemester === 1 ? 5 : 11;
+      start = new Date(selectedYear, sStart, 1, 0, 0, 0, 0);
+      end = new Date(selectedYear, sEnd + 1, 0, 23, 59, 59, 999);
+    } else if (period === 'year') {
+      start = new Date(selectedYear, 0, 1, 0, 0, 0, 0);
+      end = new Date(selectedYear, 11, 31, 23, 59, 59, 999);
+    } else {
+      const lo = Math.min(startYear, endYear);
+      const hi = Math.max(startYear, endYear);
+      start = new Date(lo, 0, 1, 0, 0, 0, 0);
+      end = new Date(hi, 11, 31, 23, 59, 59, 999);
     }
+
     return transactions.filter((tx) => {
       const d = toDateObj(tx.createdAt);
-      return d ? d >= start : true;
+      if (!d) return false;
+      if (d < start) return false;
+      if (end && d > end) return false;
+      return true;
     });
-  }, [transactions, period]);
+  }, [transactions, period, selectedQuarter, selectedSemester, selectedYear, startYear, endYear]);
 
   const metrics = useMemo(() => {
     const revenue = filteredTx.reduce((s, tx) => s + (tx.total || 0), 0);
@@ -120,17 +186,40 @@ export function DashboardView({
 
   const trendData = useMemo(() => {
     const bucket = new Map<string, { label: string; omzet: number; laba: number; sortKey: string }>();
+    const multiSpan = Math.abs(endYear - startYear) + 1;
+
     filteredTx.forEach((tx) => {
       const d = toDateObj(tx.createdAt) ?? new Date();
-      const sortKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-      const label = d.toLocaleDateString('id-ID', { day: '2-digit', month: 'short' });
+      let sortKey: string;
+      let label: string;
+
+      if (period === 'multi') {
+        if (multiSpan <= 2) {
+          const q = Math.floor(d.getMonth() / 3) + 1;
+          sortKey = `${d.getFullYear()}-Q${q}`;
+          label = `Q${q} ${d.getFullYear()}`;
+        } else {
+          sortKey = `${d.getFullYear()}`;
+          label = `${d.getFullYear()}`;
+        }
+      } else if (period === 'quarter' || period === 'semester' || period === 'year') {
+        sortKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+        label = d.toLocaleDateString('id-ID', { month: 'short', year: '2-digit' });
+      } else if (period === 'all') {
+        sortKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+        label = d.toLocaleDateString('id-ID', { month: 'short', year: '2-digit' });
+      } else {
+        sortKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        label = d.toLocaleDateString('id-ID', { day: '2-digit', month: 'short' });
+      }
+
       const prev = bucket.get(sortKey) ?? { label, omzet: 0, laba: 0, sortKey };
       prev.omzet += tx.total || 0;
       prev.laba += tx.estimatedProfit || 0;
       bucket.set(sortKey, prev);
     });
     return Array.from(bucket.values()).sort((a, b) => a.sortKey.localeCompare(b.sortKey));
-  }, [filteredTx]);
+  }, [filteredTx, period, startYear, endYear]);
 
   const categoryData = useMemo(() => {
     const map = new Map<string, number>([
@@ -170,7 +259,8 @@ export function DashboardView({
       tx.total,
       tx.estimatedProfit,
     ]);
-    exportCsv(`laporan-maniskala-${period}.csv`, headers, rows);
+    const slug = periodRangeLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    exportCsv(`laporan-buyanoor-${slug}.csv`, headers, rows);
   };
 
   const isCompletelyEmpty = products.length === 0 && bmhpItems.length === 0 && transactions.length === 0;
@@ -178,20 +268,50 @@ export function DashboardView({
   return (
     <div className="space-y-6">
       {/* Header & Filter Bar */}
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-        <div>
-          <p className="text-xs font-medium text-[#9C5312]">Ringkasan Performa Usaha</p>
-          <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#231A16] tracking-tight mt-0.5">
-            Dashboard &amp; KPI
-          </h2>
+      <div className="space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+          <div>
+            <p className="text-xs font-medium text-[#9C5312]">
+              Ringkasan Performa Usaha · {periodRangeLabel}
+            </p>
+            <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#231A16] tracking-tight mt-0.5">
+              Dashboard &amp; KPI
+            </h2>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleExportReport}
+              disabled={filteredTx.length === 0}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#EAE0D2] bg-white hover:bg-[#F7F1E7] disabled:opacity-50 text-xs font-semibold text-[#231A16] transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Ekspor CSV
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenStorefront}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#231A16] hover:bg-[#3A2C25] text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              Katalog Online
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center p-1 rounded-xl bg-[#F7F1E7] border border-[#EAE0D2]">
+        {/* Filter Periode Lengkap */}
+        <div className="bg-white border border-[#EAE0D2] rounded-2xl p-3 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1">
             {[
               { id: 'today', label: 'Hari Ini' },
               { id: '7d', label: '7 Hari' },
               { id: '30d', label: '30 Hari' },
+              { id: 'quarter', label: 'Triwulan' },
+              { id: 'semester', label: 'Semester' },
+              { id: 'year', label: 'Tahunan' },
+              { id: 'multi', label: 'Multi-Tahun' },
               { id: 'all', label: 'Semua' },
             ].map((item) => (
               <button
@@ -200,8 +320,8 @@ export function DashboardView({
                 onClick={() => setPeriod(item.id as PeriodKey)}
                 className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                   period === item.id
-                    ? 'bg-white text-[#231A16] shadow-xs'
-                    : 'text-[#6B5B53] hover:text-[#231A16]'
+                    ? 'bg-[#231A16] text-white'
+                    : 'bg-[#F7F1E7]/70 text-[#6B5B53] hover:bg-[#F7F1E7] hover:text-[#231A16]'
                 }`}
               >
                 {item.label}
@@ -209,24 +329,80 @@ export function DashboardView({
             ))}
           </div>
 
-          <button
-            type="button"
-            onClick={handleExportReport}
-            disabled={filteredTx.length === 0}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#EAE0D2] bg-white hover:bg-[#F7F1E7] disabled:opacity-50 text-xs font-semibold text-[#231A16] transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Ekspor CSV
-          </button>
+          {(period === 'quarter' || period === 'semester' || period === 'year' || period === 'multi') && (
+            <div className="flex flex-wrap items-center gap-2 pt-2 xl:pt-0 border-t xl:border-t-0 border-[#F3ECE1]">
+              {period === 'quarter' && (
+                <select
+                  value={selectedQuarter}
+                  onChange={(e) => setSelectedQuarter(Number(e.target.value))}
+                  aria-label="Pilih Triwulan"
+                  className="rounded-lg border border-[#E2D6C5] bg-[#FDFBF7] px-2.5 py-1.5 text-xs font-medium text-[#231A16] outline-none focus:border-[#C26D1F]"
+                >
+                  <option value={1}>Q1 (Jan–Mar)</option>
+                  <option value={2}>Q2 (Apr–Jun)</option>
+                  <option value={3}>Q3 (Jul–Sep)</option>
+                  <option value={4}>Q4 (Okt–Des)</option>
+                </select>
+              )}
 
-          <button
-            type="button"
-            onClick={onOpenStorefront}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#231A16] hover:bg-[#3A2C25] text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
-            Katalog Online
-          </button>
+              {period === 'semester' && (
+                <select
+                  value={selectedSemester}
+                  onChange={(e) => setSelectedSemester(Number(e.target.value) as 1 | 2)}
+                  aria-label="Pilih Semester"
+                  className="rounded-lg border border-[#E2D6C5] bg-[#FDFBF7] px-2.5 py-1.5 text-xs font-medium text-[#231A16] outline-none focus:border-[#C26D1F]"
+                >
+                  <option value={1}>Semester 1 (Jan–Jun)</option>
+                  <option value={2}>Semester 2 (Jul–Des)</option>
+                </select>
+              )}
+
+              {(period === 'quarter' || period === 'semester' || period === 'year') && (
+                <select
+                  value={selectedYear}
+                  onChange={(e) => setSelectedYear(Number(e.target.value))}
+                  aria-label="Pilih Tahun"
+                  className="rounded-lg border border-[#E2D6C5] bg-[#FDFBF7] px-2.5 py-1.5 text-xs font-medium text-[#231A16] tabular-nums outline-none focus:border-[#C26D1F]"
+                >
+                  {availableYears.map((yr) => (
+                    <option key={yr} value={yr}>
+                      {yr}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {period === 'multi' && (
+                <div className="flex items-center gap-1.5 text-xs text-[#6B5B53]">
+                  <select
+                    value={startYear}
+                    onChange={(e) => setStartYear(Number(e.target.value))}
+                    aria-label="Tahun Awal"
+                    className="rounded-lg border border-[#E2D6C5] bg-[#FDFBF7] px-2.5 py-1.5 text-xs font-medium text-[#231A16] tabular-nums outline-none focus:border-[#C26D1F]"
+                  >
+                    {availableYears.map((yr) => (
+                      <option key={`s-${yr}`} value={yr}>
+                        {yr}
+                      </option>
+                    ))}
+                  </select>
+                  <span>s.d.</span>
+                  <select
+                    value={endYear}
+                    onChange={(e) => setEndYear(Number(e.target.value))}
+                    aria-label="Tahun Akhir"
+                    className="rounded-lg border border-[#E2D6C5] bg-[#FDFBF7] px-2.5 py-1.5 text-xs font-medium text-[#231A16] tabular-nums outline-none focus:border-[#C26D1F]"
+                  >
+                    {availableYears.map((yr) => (
+                      <option key={`e-${yr}`} value={yr}>
+                        {yr}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
@@ -235,7 +411,7 @@ export function DashboardView({
         <div className="bg-white border border-[#EAE0D2] rounded-2xl p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
           <div className="space-y-1.5 max-w-xl">
             <h3 className="font-display text-xl font-semibold text-[#231A16]">
-              Selamat datang di ManisKala.id
+              Selamat datang di BuyaNoor
             </h3>
             <p className="text-sm text-[#6B5B53] leading-relaxed">
               Database cloud Anda masih kosong. Muat data contoh cookies, puding, hampers, BMHP bahan baku, dan transaksi untuk langsung mencoba seluruh fitur Dashboard, Kalkulator HPP, POS, dan Katalog Online.

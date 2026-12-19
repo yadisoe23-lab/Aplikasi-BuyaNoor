@@ -133,7 +133,7 @@ export function InventoryView({
       hpp: Math.max(0, Number(pHpp) || 0),
       stock: Math.max(0, Number(pStock) || 0),
       lowStockThreshold: Math.max(0, Number(pMin) || 0),
-      description: pDesc.trim() || `${pName.trim()} fresh homemade dari ManisKala.id.`,
+      description: pDesc.trim() || `${pName.trim()} fresh homemade dari BuyaNoor.`,
       imageUrl: pImg || getDefaultImageByCategory(pCat),
     });
     setPName('');

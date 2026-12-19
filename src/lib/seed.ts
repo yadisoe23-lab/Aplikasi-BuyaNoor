@@ -55,7 +55,7 @@ export async function seedInitialStoreData(): Promise<void> {
       },
       {
         id: 'prod_hampers_duo',
-        name: 'Hampers ManisKala Gift Box',
+        name: 'Hampers BuyaNoor Gift Box',
         category: 'Hampers',
         price: 85000,
         hpp: 52000,
@@ -133,7 +133,7 @@ export async function seedInitialStoreData(): Promise<void> {
         source: 'online',
         customerName: 'Bapak Dimas',
         items: [
-          { productId: 'prod_hampers_duo', name: 'Hampers ManisKala Gift Box', category: 'Hampers', price: 85000, qty: 1 },
+          { productId: 'prod_hampers_duo', name: 'Hampers BuyaNoor Gift Box', category: 'Hampers', price: 85000, qty: 1 },
           { productId: 'prod_matcha_white', name: 'Matcha White Choco Cookies', category: 'Cookies', price: 17000, qty: 2 },
         ],
         total: 119000,
@@ -181,9 +181,9 @@ export async function seedInitialStoreData(): Promise<void> {
     });
 
     batch.set(doc(db, 'publicStoreConfig', 'default'), {
-      storeName: 'ManisKala.id',
+      storeName: 'BuyaNoor',
       whatsappNumber: '6281234567890',
-      instagramHandle: '@maniskala.id',
+      instagramHandle: '@buyanoor',
       promoText: 'Fresh from oven setiap hari • Ready Stock & Open PO',
       deliveryNote: 'Ambil di toko atau kirim instan/kurir lokal area kota.',
       isStoreOpen: true,

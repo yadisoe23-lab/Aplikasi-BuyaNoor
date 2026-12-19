@@ -82,18 +82,21 @@ import { SettingsView } from './views/SettingsView';
 import { StorefrontView } from './views/StorefrontView';
 
 const DEFAULT_PUBLIC_CONFIG: PublicStoreConfig = {
-  storeName: 'ManisKala.id',
+  storeName: 'BuyaNoor',
   whatsappNumber: '6281234567890',
-  instagramHandle: '@maniskala.id',
+  instagramHandle: '@buyanoor',
   promoText: 'Fresh from oven setiap hari · Ready Stock & Open PO',
   deliveryNote: 'Ambil di toko atau kirim instan/kurir lokal area kota.',
   isStoreOpen: true,
+  qrisImageUrl: '',
 };
 
 const DEFAULT_PRIVATE_SETTINGS: PrivateSettings = {
   defaultLowStock: 5,
   soundEnabled: true,
   seededDemo: false,
+  sheetsWebhookUrl: '',
+  sheetsAutoSync: false,
 };
 
 export default function App() {
@@ -182,6 +185,7 @@ export default function App() {
             promoText: d.promoText || DEFAULT_PUBLIC_CONFIG.promoText,
             deliveryNote: d.deliveryNote || DEFAULT_PUBLIC_CONFIG.deliveryNote,
             isStoreOpen: d.isStoreOpen ?? true,
+            qrisImageUrl: d.qrisImageUrl || '',
             updatedAt: d.updatedAt ?? null,
           });
         }
@@ -192,6 +196,11 @@ export default function App() {
     );
     return unsubConfig;
   }, []);
+
+  // Sync browser tab title with store name
+  useEffect(() => {
+    document.title = `${publicConfig.storeName} — Cookies & Puding Homemade`;
+  }, [publicConfig.storeName]);
 
   // Public published products listener (for storefront)
   useEffect(() => {
@@ -362,6 +371,8 @@ export default function App() {
               defaultLowStock: d.defaultLowStock ?? 5,
               soundEnabled: d.soundEnabled ?? true,
               seededDemo: d.seededDemo ?? false,
+              sheetsWebhookUrl: d.sheetsWebhookUrl || '',
+              sheetsAutoSync: d.sheetsAutoSync ?? false,
               updatedAt: d.updatedAt ?? null,
             });
           }
@@ -844,6 +855,16 @@ export default function App() {
         });
       }
 
+      void syncTransactionToSheets({
+        orderNumber,
+        source: 'POS',
+        customerName: payload.customerName,
+        items: payload.items,
+        paymentMethod: payload.paymentMethod,
+        total: payload.total,
+        estimatedProfit: Math.round(estProfit),
+      });
+
       showToast(`Transaksi #${orderNumber} lunas! Stok otomatis terpotong.`);
       return {
         orderNumber,
@@ -858,6 +879,45 @@ export default function App() {
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'transactions');
       return null;
+    }
+  };
+
+  const syncTransactionToSheets = async (txPayload: {
+    orderNumber: string;
+    source: 'POS' | 'Online';
+    customerName: string;
+    items: OrderItem[];
+    paymentMethod: PaymentMethod;
+    total: number;
+    estimatedProfit: number;
+  }) => {
+    const webhookUrl = privateSettings.sheetsWebhookUrl?.trim();
+    if (!privateSettings.sheetsAutoSync || !webhookUrl) return;
+    try {
+      const itemsSummary = txPayload.items.map((i) => `${i.name} (${i.qty}x)`).join(', ');
+      const res = await fetch('/api/sheets/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          webhookUrl,
+          row: {
+            orderNumber: txPayload.orderNumber,
+            date: new Date().toLocaleString('id-ID'),
+            source: txPayload.source,
+            customerName: txPayload.customerName,
+            itemsSummary,
+            paymentMethod: txPayload.paymentMethod.toUpperCase(),
+            total: txPayload.total,
+            estimatedProfit: txPayload.estimatedProfit,
+            status: 'LUNAS',
+          },
+        }),
+      });
+      if (!res.ok) {
+        showToast('Transaksi tersimpan di cloud, namun gagal mengirim ke Google Sheets.', 'info');
+      }
+    } catch {
+      showToast('Transaksi tersimpan di cloud, namun sinkronisasi Google Sheets sedang terganggu.', 'info');
     }
   };
 
@@ -986,6 +1046,23 @@ export default function App() {
         });
       }
 
+      if (shouldRecordTx) {
+        let estProfit = 0;
+        order.items.forEach((it) => {
+          const hpp = costs[it.productId]?.hpp ?? Math.round(it.price * 0.6);
+          estProfit += (it.price - hpp) * it.qty;
+        });
+        void syncTransactionToSheets({
+          orderNumber: order.orderNumber,
+          source: 'Online',
+          customerName: order.customerName,
+          items: order.items,
+          paymentMethod: order.paymentMethod,
+          total: order.total,
+          estimatedProfit: Math.round(estProfit),
+        });
+      }
+
       showToast(`Status pesanan #${order.orderNumber} diperbarui.`);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `orders/${order.id}`);
@@ -1035,7 +1112,7 @@ export default function App() {
           <div className="w-10 h-10 rounded-xl bg-[#C26D1F] text-white mx-auto flex items-center justify-center">
             <Cookie className="w-5 h-5" />
           </div>
-          <p className="text-sm text-[#6B5B53]">Menyiapkan ManisKala.id...</p>
+          <p className="text-sm text-[#6B5B53]">Menyiapkan BuyaNoor...</p>
         </div>
       </div>
     );
@@ -1048,7 +1125,7 @@ export default function App() {
         <div className="lg:col-span-6 hidden lg:block relative overflow-hidden">
           <img
             src={BAKERY_ASSETS.hero}
-            alt="ManisKala.id Cookies dan Puding"
+            alt="BuyaNoor Cookies dan Puding"
             referrerPolicy="no-referrer"
             className="w-full h-full object-cover"
           />
@@ -1320,6 +1397,7 @@ export default function App() {
               products={products}
               transactions={transactions}
               storeName={publicConfig.storeName}
+              qrisImageUrl={publicConfig.qrisImageUrl}
               onConfirmPayment={handleConfirmPosPayment}
               onOpenReceipt={(r) => setActiveReceipt(r)}
             />

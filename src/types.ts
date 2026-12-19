@@ -151,6 +151,7 @@ export interface PublicStoreConfig {
   promoText: string;
   deliveryNote: string;
   isStoreOpen: boolean;
+  qrisImageUrl?: string;
   updatedAt?: Timestamp | null;
 }
 
@@ -158,6 +159,8 @@ export interface PrivateSettings {
   defaultLowStock: number;
   soundEnabled: boolean;
   seededDemo: boolean;
+  sheetsWebhookUrl?: string;
+  sheetsAutoSync?: boolean;
   updatedAt?: Timestamp | null;
 }
 

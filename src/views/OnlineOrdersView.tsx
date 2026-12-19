@@ -99,7 +99,7 @@ export function OnlineOrdersView({
             const meta = STATUS_META[order.status];
             const waNumber = sanitizeWaPhone(order.customerPhone);
             const waMessage = encodeURIComponent(
-              `Halo ${order.customerName}, kami dari ManisKala.id mengonfirmasi pesanan #${order.orderNumber} sebesar ${formatRp(order.total)}.`
+              `Halo ${order.customerName}, kami dari BuyaNoor mengonfirmasi pesanan #${order.orderNumber} sebesar ${formatRp(order.total)}.`
             );
             const isBusy = busyId === order.id;
 

@@ -48,7 +48,7 @@ app.post('/api/ai/content', async (req, res) => {
     const price = String(body.price ?? 'Rp 15.000 / pcs').trim().slice(0, 60);
     const promo = String(body.promo ?? 'Fresh from Oven').trim().slice(0, 80);
     const orderInfo = String(body.orderInfo ?? 'Ready Stock & Open PO • Bisa QRIS').trim().slice(0, 140);
-    const contact = String(body.contact ?? '@maniskala.id').trim().slice(0, 120);
+    const contact = String(body.contact ?? '@buyanoor').trim().slice(0, 120);
     const sellingPoints = String(body.sellingPoints ?? '').trim().slice(0, 300);
 
     const platformMap: Record<string, string> = {
@@ -69,7 +69,7 @@ app.post('/api/ai/content', async (req, res) => {
 
     const ai = getGeminiClient();
 
-    const prompt = `Buatkan paket konten pemasaran siap pakai dalam Bahasa Indonesia untuk produk bakery UMKM bernama ManisKala.id:
+    const prompt = `Buatkan paket konten pemasaran siap pakai dalam Bahasa Indonesia untuk produk bakery UMKM bernama BuyaNoor:
 - Nama Produk: ${productName}
 - Kategori: ${category}
 - Harga: ${price}
@@ -175,7 +175,7 @@ app.post('/api/ai/flyer', async (req, res) => {
     const price = String(body.price ?? 'Rp 15.000 / pcs').trim().slice(0, 60);
     const promo = String(body.promo ?? 'FRESH FROM OVEN').trim().slice(0, 80);
     const orderInfo = String(body.orderInfo ?? 'Ready Stock & Open PO • Bisa QRIS').trim().slice(0, 120);
-    const contact = String(body.contact ?? '@maniskala.id').trim().slice(0, 100);
+    const contact = String(body.contact ?? '@buyanoor').trim().slice(0, 100);
     const ratio = ALLOWED_RATIOS.has(body.ratio ?? '') ? (body.ratio as '1:1' | '4:5' | '9:16') : '4:5';
 
     const stylePalette: Record<string, string> = {
@@ -192,10 +192,10 @@ app.post('/api/ai/flyer', async (req, res) => {
       body.referenceImageBase64.length <= 6_500_000 &&
       ALLOWED_IMAGE_MIMES.has(body.referenceImageMime ?? '');
 
-    const textPrompt = `Design a finished, high-converting commercial bakery promotional flyer poster for an Indonesian artisan dessert brand "ManisKala.id".
+    const textPrompt = `Design a finished, high-converting commercial bakery promotional flyer poster for an Indonesian artisan dessert brand "BuyaNoor".
 Visual style: ${paletteDesc}. Clean modern editorial layout with generous spacing, sharp legible typography, subtle decorative warmth, and a mouth-watering hero photograph of ${productName} (${category}) in the center${hasRef ? ' faithfully matching the provided reference product photo' : ''}.
 Include ONLY the following exact, crisp, misspelled-free Indonesian text cleanly arranged on the poster:
-- Small top brand mark: "MANISKALA.ID"
+- Small top brand mark: "BUYANOOR"
 - Promo badge: "${promo.toUpperCase()}"
 - Main product title (large serif): "${productName}"
 - Highlighted price tag: "${price}"
@@ -265,6 +265,89 @@ Ensure every word is spelled accurately, high contrast, properly aligned inside 
   }
 });
 
+interface SheetsSyncBody {
+  webhookUrl?: string;
+  row?: {
+    orderNumber?: string;
+    date?: string;
+    source?: string;
+    customerName?: string;
+    itemsSummary?: string;
+    paymentMethod?: string;
+    total?: number;
+    estimatedProfit?: number;
+    status?: string;
+  };
+}
+
+function isValidAppsScriptUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return (
+      parsed.protocol === 'https:' &&
+      parsed.hostname === 'script.google.com' &&
+      parsed.pathname.startsWith('/macros/s/') &&
+      parsed.pathname.endsWith('/exec')
+    );
+  } catch {
+    return false;
+  }
+}
+
+app.post('/api/sheets/sync', async (req, res) => {
+  try {
+    const body = (req.body ?? {}) as SheetsSyncBody;
+    const webhookUrl = String(body.webhookUrl ?? '').trim();
+    if (!webhookUrl || !isValidAppsScriptUrl(webhookUrl)) {
+      return res.status(400).json({
+        error: 'URL Webhook harus berupa tautan Web App Google Apps Script resmi (https://script.google.com/macros/s/.../exec).',
+      });
+    }
+
+    const r = body.row ?? {};
+    const payload = {
+      orderNumber: String(r.orderNumber ?? '').slice(0, 60),
+      date: String(r.date ?? new Date().toLocaleString('id-ID')).slice(0, 60),
+      source: String(r.source ?? 'POS').slice(0, 30),
+      customerName: String(r.customerName ?? 'Pelanggan Umum').slice(0, 120),
+      itemsSummary: String(r.itemsSummary ?? '').slice(0, 500),
+      paymentMethod: String(r.paymentMethod ?? 'QRIS').slice(0, 30),
+      total: Number.isFinite(Number(r.total)) ? Number(r.total) : 0,
+      estimatedProfit: Number.isFinite(Number(r.estimatedProfit)) ? Number(r.estimatedProfit) : 0,
+      status: String(r.status ?? 'LUNAS').slice(0, 30),
+    };
+
+    const upstream = await fetch(webhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      redirect: 'follow',
+      signal: AbortSignal.timeout(10000),
+    });
+
+    const contentType = upstream.headers.get('content-type') || '';
+    const text = await upstream.text();
+    if (!upstream.ok) {
+      return res.status(502).json({
+        error: `Google Sheets menolak permintaan (HTTP ${upstream.status}). Pastikan akses Web App diatur ke "Anyone".`,
+      });
+    }
+    if (contentType.includes('text/html') && text.toLowerCase().includes('accounts.google.com')) {
+      return res.status(403).json({
+        error: 'Akses Web App masih terkunci. Di Google Apps Script, deploy ulang dengan "Who has access: Anyone".',
+      });
+    }
+
+    return res.json({ ok: true });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Gagal terhubung ke Google Sheets.';
+    console.error('[Sheets Sync Error]', msg);
+    return res.status(502).json({
+      error: 'Koneksi ke Google Sheets gagal atau melewati batas waktu. Periksa URL Web App Anda.',
+    });
+  }
+});
+
 async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
 
@@ -286,7 +369,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`ManisKala.id server berjalan di http://localhost:${PORT}`);
+    console.log(`BuyaNoor server berjalan di http://localhost:${PORT}`);
   });
 }
 
