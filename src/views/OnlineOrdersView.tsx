@@ -33,6 +33,14 @@ const STATUS_META: Record<OrderStatus, { label: string; color: string }> = {
   cancelled: { label: 'Dibatalkan', color: 'text-[#6B5B53]' },
 };
 
+const WA_STAGE_LABEL: Record<OrderStatus, string> = {
+  pending: 'Baru',
+  processing: 'Diproses',
+  ready: 'Siap',
+  completed: 'Selesai',
+  cancelled: 'Batal',
+};
+
 export function OnlineOrdersView({
   orders,
   storeConfig,
@@ -153,26 +161,95 @@ export function OnlineOrdersView({
                     : 'QRIS';
 
             const waNumber = sanitizeWaPhone(order.customerPhone);
-            const waLines = [
-              `Halo ${order.customerName}, kami dari ${storeConfig.storeName} mengonfirmasi pesanan #${order.orderNumber}.`,
-              `Subtotal Produk: ${formatRp(itemSubtotal)}`,
-            ];
-            if (isSellerDelivery) {
+            const itemsSummary = order.items.map((it) => `${it.name} (${it.qty}x)`).join(', ');
+            const trackUrl =
+              typeof window !== 'undefined'
+                ? `${window.location.origin}/?store=1&track=${encodeURIComponent(order.orderNumber)}`
+                : '';
+            const bankLine = hasBankInfo
+              ? `Transfer ke: ${storeConfig.bankName} ${storeConfig.bankAccountNumber}${storeConfig.bankAccountHolder ? ` a.n. ${storeConfig.bankAccountHolder}` : ''}`
+              : '';
+
+            const waLines: string[] = [];
+            if (order.status === 'pending') {
               waLines.push(
-                `Ongkos Kirim${order.distanceKm ? ` (${order.distanceKm} km)` : ''}: ${formatRp(shippingFee)}${order.shippingConfirmed ? ' (Final)' : ' (Estimasi)'}`
+                `Halo ${order.customerName}, kami dari ${storeConfig.storeName} mengonfirmasi pesanan #${order.orderNumber} sudah kami terima.`
+              );
+              waLines.push(`Menu: ${itemsSummary}`);
+              if (isSellerDelivery) {
+                waLines.push(`Subtotal Produk: ${formatRp(itemSubtotal)}`);
+                waLines.push(
+                  `Ongkos Kirim${order.distanceKm ? ` (${order.distanceKm} km)` : ''}: ${formatRp(shippingFee)}${order.shippingConfirmed ? ' (Final)' : ' (Estimasi)'}`
+                );
+              }
+              waLines.push(`Total Tagihan: ${formatRp(order.total)}`);
+              waLines.push(`Metode Bayar: ${paymentLabel}`);
+              if (order.paymentMethod === 'transfer') {
+                if (bankLine) waLines.push(bankLine);
+                waLines.push('Silahkan kirim bukti transfer dan konfirmasi via WhatsApp ini ya.');
+              }
+              if (mapsUrl) {
+                waLines.push(`Titik Pengantaran: ${mapsUrl}`);
+              }
+              if (trackUrl) {
+                waLines.push(`Lacak status pesanan: ${trackUrl}`);
+              }
+            } else if (order.status === 'processing') {
+              waLines.push(
+                `Halo ${order.customerName}, update pesanan #${order.orderNumber} dari ${storeConfig.storeName}:`
+              );
+              waLines.push(`Pesanan Anda (${itemsSummary}) sedang kami proses/buat di dapur.`);
+              waLines.push(`Total Tagihan: ${formatRp(order.total)} (${paymentLabel})`);
+              if (order.paymentMethod === 'transfer' && bankLine) {
+                waLines.push(bankLine);
+              }
+              if (trackUrl) {
+                waLines.push(`Pantau status pesanan: ${trackUrl}`);
+              }
+            } else if (order.status === 'ready') {
+              waLines.push(
+                `Halo ${order.customerName}, kabar gembira dari ${storeConfig.storeName}!`
+              );
+              waLines.push(`Pesanan #${order.orderNumber} (${itemsSummary}) sudah SIAP:`);
+              if (isSellerDelivery) {
+                waLines.push(
+                  `Pesanan segera kami antar ke lokasi Anda${mapsUrl ? ` (${mapsUrl})` : ''}.`
+                );
+              } else if (isBuyerCourier) {
+                waLines.push(
+                  `Pesanan siap diambil oleh kurir yang Anda pesan di toko kami${storeConfig.storeAddressLabel ? ` (${storeConfig.storeAddressLabel})` : ''}.`
+                );
+              } else {
+                waLines.push(
+                  `Pesanan siap diambil langsung di toko kami${storeConfig.storeAddressLabel ? ` (${storeConfig.storeAddressLabel})` : ''}.`
+                );
+              }
+              waLines.push(`Total Tagihan: ${formatRp(order.total)} (${paymentLabel})`);
+              if (order.paymentMethod === 'transfer') {
+                if (bankLine) waLines.push(bankLine);
+                waLines.push('Jika belum mengirim bukti transfer, silahkan kirimkan via WhatsApp ini ya.');
+              }
+              if (trackUrl) {
+                waLines.push(`Cek status pesanan: ${trackUrl}`);
+              }
+            } else if (order.status === 'completed') {
+              waLines.push(
+                `Halo ${order.customerName}, pesanan #${order.orderNumber} dari ${storeConfig.storeName} telah SELESAI & LUNAS (${formatRp(order.total)}).`
+              );
+              waLines.push(
+                'Terima kasih sudah berbelanja di toko kami! Semoga suka dan ditunggu pesanan berikutnya ya.'
+              );
+            } else {
+              waLines.push(
+                `Halo ${order.customerName}, kami informasikan bahwa pesanan #${order.orderNumber} di ${storeConfig.storeName} dibatalkan.`
+              );
+              waLines.push(
+                'Jika ada kekeliruan atau ingin memesan menu lain, silakan balas chat WhatsApp ini ya.'
               );
             }
-            waLines.push(`Total Tagihan: ${formatRp(order.total)}`);
-            waLines.push(`Metode: ${paymentLabel}`);
-            if (order.paymentMethod === 'transfer' && hasBankInfo) {
-              waLines.push(
-                `Transfer ke: ${storeConfig.bankName} ${storeConfig.bankAccountNumber}${storeConfig.bankAccountHolder ? ` a.n. ${storeConfig.bankAccountHolder}` : ''}`
-              );
-            }
-            if (mapsUrl) {
-              waLines.push(`Titik Pengantaran: ${mapsUrl}`);
-            }
+
             const waMessage = encodeURIComponent(waLines.join('\n'));
+            const waStageLabel = WA_STAGE_LABEL[order.status];
             const isBusy = busyId === order.id;
 
             return (
@@ -381,10 +458,11 @@ export function OnlineOrdersView({
                         href={`https://wa.me/${waNumber}?text=${waMessage}`}
                         target="_blank"
                         rel="noreferrer"
+                        title={`Kirim pesan WhatsApp tahap ${waStageLabel}`}
                         className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#EAE0D2] bg-white hover:bg-emerald-50 text-emerald-800 text-xs font-semibold transition-colors"
                       >
                         <MessageCircle className="w-3.5 h-3.5" />
-                        WhatsApp
+                        WA · {waStageLabel}
                       </a>
                     )}
                     <button

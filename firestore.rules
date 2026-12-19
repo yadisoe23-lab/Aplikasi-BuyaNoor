@@ -298,6 +298,40 @@ service cloud.firestore {
       && isValidTimestamp(data.updatedAt);
     }
 
+    function isValidStaffSheetsConfig(data) {
+      return data.keys().hasAll(['sheetsWebhookUrl', 'sheetsAutoSync', 'updatedAt'])
+      && data.keys().hasOnly(['sheetsWebhookUrl', 'sheetsAutoSync', 'updatedAt'])
+      && data.sheetsWebhookUrl is string && data.sheetsWebhookUrl.size() <= 500
+      && (data.sheetsWebhookUrl == '' || data.sheetsWebhookUrl.matches('^https://script\\.google\\.com/macros/s/.*'))
+      && data.sheetsAutoSync is bool
+      && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPublicOrderTracking(data) {
+      return data.keys().hasAll([
+        'orderId', 'orderNumber', 'status', 'deliveryType',
+        'paymentMethod', 'items', 'total', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'orderId', 'orderNumber', 'status', 'deliveryType',
+        'paymentMethod', 'items', 'subtotal', 'shippingFee',
+        'shippingConfirmed', 'total', 'createdAt', 'updatedAt'
+      ])
+      && data.orderId is string && isValidId(data.orderId)
+      && data.orderNumber is string && isValidId(data.orderNumber) && data.orderNumber.size() >= 3 && data.orderNumber.size() <= 40
+      && data.status in ['pending', 'processing', 'ready', 'completed', 'cancelled']
+      && data.deliveryType in ['pickup', 'buyer_courier', 'seller_delivery', 'delivery']
+      && data.paymentMethod in ['qris', 'transfer', 'cash_pickup', 'cod']
+      && data.items is list && data.items.size() >= 1 && data.items.size() <= 25
+      && data.items[0] is map
+      && (!('subtotal' in data) || (data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 100000000))
+      && (!('shippingFee' in data) || (data.shippingFee is number && data.shippingFee >= 0 && data.shippingFee <= 10000000))
+      && (!('shippingConfirmed' in data) || data.shippingConfirmed is bool)
+      && data.total is number && data.total > 0 && data.total <= 100000000
+      && isValidTimestamp(data.createdAt)
+      && isValidTimestamp(data.updatedAt);
+    }
+
     // Admins registry (read own doc or admin; writes blocked from client)
     match /admins/{uid} {
       allow get: if isValidId(uid) && isVerifiedUser() && (request.auth.uid == uid || isAdmin());
@@ -436,6 +470,42 @@ service cloud.firestore {
       allow create: if isValidId(settingId) && isAdmin() && isValidPrivateSettings(incoming()) && incoming().updatedAt == request.time;
       allow update: if isValidId(settingId) && isAdmin() && isValidPrivateSettings(incoming()) && incoming().updatedAt == request.time;
       allow delete: if false;
+    }
+
+    // Staff integrations (Google Sheets sync config readable by active staff, editable strictly by Admin)
+    match /staffIntegrations/{integrationId} {
+      allow get: if isValidId(integrationId) && integrationId == 'sheets' && isStaff();
+      allow list: if isAdmin();
+      allow create: if isValidId(integrationId) && integrationId == 'sheets' && isAdmin() && isValidStaffSheetsConfig(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isValidId(integrationId) && integrationId == 'sheets' && isAdmin() && isValidStaffSheetsConfig(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Public non-PII order status tracking (lookup by exact orderNumber only; no public list)
+    match /publicOrderTracking/{orderNumber} {
+      allow get: if isValidId(orderNumber);
+      allow list: if isStaff();
+      allow create: if isValidId(orderNumber)
+        && isValidPublicOrderTracking(incoming())
+        && incoming().orderNumber == orderNumber
+        && incoming().updatedAt == request.time
+        && (
+          isStaff() ||
+          (
+            incoming().status == 'pending' &&
+            incoming().createdAt == request.time &&
+            existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId))
+          )
+        );
+      allow update: if isValidId(orderNumber)
+        && isStaff()
+        && isValidPublicOrderTracking(incoming())
+        && incoming().orderId == existing().orderId
+        && incoming().orderNumber == existing().orderNumber
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'shippingFee', 'total', 'shippingConfirmed', 'updatedAt']);
+      allow delete: if isValidId(orderNumber) && isAdminKasir();
     }
   }
 }

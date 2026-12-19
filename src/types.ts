@@ -243,3 +243,24 @@ export interface ReceiptData {
   statusLabel: string;
   source?: 'pos' | 'online';
 }
+
+export interface StaffSheetsConfig {
+  sheetsWebhookUrl: string;
+  sheetsAutoSync: boolean;
+  updatedAt?: Timestamp | null;
+}
+
+export interface PublicOrderTracking {
+  orderId: string;
+  orderNumber: string;
+  status: OrderStatus;
+  deliveryType: LegacyDeliveryType;
+  paymentMethod: OnlinePaymentMethod | 'cod';
+  items: OrderItem[];
+  subtotal?: number;
+  shippingFee?: number;
+  shippingConfirmed?: boolean;
+  total: number;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}

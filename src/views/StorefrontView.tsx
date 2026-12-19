@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
+import { doc, onSnapshot } from 'firebase/firestore';
 import {
   ShoppingBag,
   Plus,
@@ -17,17 +18,23 @@ import {
   Truck,
   Store,
   Package,
+  Clock,
+  PackageCheck,
+  XCircle,
 } from 'lucide-react';
 import {
   DEFAULT_CATEGORIES,
   type DeliveryType,
   type OnlinePaymentMethod,
   type OrderItem,
+  type OrderStatus,
   type ProductCategory,
+  type PublicOrderTracking,
   type PublicProduct,
   type PublicStoreConfig,
 } from '../types';
-import { formatRp, sanitizeWaPhone } from '../lib/format';
+import { db } from '../lib/firebase';
+import { formatDateTime, formatRp, sanitizeWaPhone } from '../lib/format';
 import { BAKERY_ASSETS } from '../data/assets';
 import { ProductImage } from '../components/ProductImage';
 import { StoreLogo } from '../components/StoreLogo';
@@ -43,6 +50,7 @@ interface StorefrontViewProps {
   config: PublicStoreConfig;
   products: PublicProduct[];
   loading: boolean;
+  initialTrackOrder?: string;
   onSubmitOrder: (payload: {
     customerName: string;
     customerPhone: string;
@@ -63,6 +71,23 @@ interface StorefrontViewProps {
   onBackToAdmin: () => void;
 }
 
+const RECENT_ORDERS_STORAGE_KEY = 'buyanoor_recent_orders';
+
+function normalizeOrderNumberInput(raw: string): string {
+  return raw.trim().replace(/^#+/, '').toUpperCase();
+}
+
+function isValidOrderNumberId(val: string): boolean {
+  return /^[a-zA-Z0-9_-]{3,40}$/.test(val);
+}
+
+const TRACK_STEPS: Array<{ status: Exclude<OrderStatus, 'cancelled'>; label: string }> = [
+  { status: 'pending', label: 'Pesanan Masuk' },
+  { status: 'processing', label: 'Diproses' },
+  { status: 'ready', label: 'Siap Ambil/Kirim' },
+  { status: 'completed', label: 'Selesai' },
+];
+
 interface ConfirmedState {
   orderNumber: string;
   subtotal: number;
@@ -80,6 +105,7 @@ export function StorefrontView({
   config,
   products,
   loading,
+  initialTrackOrder,
   onSubmitOrder,
   onBackToAdmin,
 }: StorefrontViewProps) {
@@ -141,6 +167,100 @@ export function StorefrontView({
   const [copiedBank, setCopiedBank] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [confirmed, setConfirmed] = useState<ConfirmedState | null>(null);
+
+  // Lacak Pesanan state
+  const [recentOrders, setRecentOrders] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(RECENT_ORDERS_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .map((v) => normalizeOrderNumberInput(String(v || '')))
+        .filter((v) => isValidOrderNumberId(v))
+        .slice(0, 8);
+    } catch {
+      return [];
+    }
+  });
+  const [trackOpen, setTrackOpen] = useState<boolean>(() => Boolean(initialTrackOrder));
+  const [trackInput, setTrackInput] = useState<string>(() =>
+    initialTrackOrder ? normalizeOrderNumberInput(initialTrackOrder) : ''
+  );
+  const [activeTrackId, setActiveTrackId] = useState<string>(() => {
+    const clean = initialTrackOrder ? normalizeOrderNumberInput(initialTrackOrder) : '';
+    return isValidOrderNumberId(clean) ? clean : '';
+  });
+  const [trackedOrder, setTrackedOrder] = useState<PublicOrderTracking | null>(null);
+  const [trackLoading, setTrackLoading] = useState(false);
+  const [trackError, setTrackError] = useState('');
+
+  useEffect(() => {
+    if (initialTrackOrder) {
+      const clean = normalizeOrderNumberInput(initialTrackOrder);
+      setTrackInput(clean);
+      if (isValidOrderNumberId(clean)) {
+        setActiveTrackId(clean);
+        setTrackError('');
+      } else {
+        setActiveTrackId('');
+        setTrackError('Format nomor pesanan tidak valid.');
+      }
+      setTrackOpen(true);
+    }
+  }, [initialTrackOrder]);
+
+  useEffect(() => {
+    if (!trackOpen || !activeTrackId) {
+      if (!activeTrackId) {
+        setTrackedOrder(null);
+        setTrackLoading(false);
+      }
+      return;
+    }
+
+    setTrackLoading(true);
+    setTrackError('');
+
+    const unsub = onSnapshot(
+      doc(db, 'publicOrderTracking', activeTrackId),
+      (snap) => {
+        if (snap.exists()) {
+          setTrackedOrder(snap.data() as PublicOrderTracking);
+          setTrackError('');
+        } else {
+          setTrackedOrder(null);
+          setTrackError(
+            `Pesanan #${activeTrackId} tidak ditemukan. Periksa kembali nomor pesanan Anda.`
+          );
+        }
+        setTrackLoading(false);
+      },
+      () => {
+        setTrackedOrder(null);
+        setTrackLoading(false);
+        setTrackError('Gagal memuat status pesanan. Silakan coba beberapa saat lagi.');
+      }
+    );
+
+    return unsub;
+  }, [trackOpen, activeTrackId]);
+
+  const openTrackerForOrder = (orderNum: string) => {
+    const clean = normalizeOrderNumberInput(orderNum);
+    setTrackInput(clean);
+    if (isValidOrderNumberId(clean)) {
+      setActiveTrackId(clean);
+      setTrackError('');
+    } else if (clean) {
+      setActiveTrackId('');
+      setTrackError('Format nomor pesanan tidak valid (contoh: BN-ONL-123456).');
+    } else {
+      setActiveTrackId('');
+      setTrackError('');
+    }
+    setTrackOpen(true);
+  };
 
   useEffect(() => {
     if (!hasStoreCoords) setUseZoneFallback(true);
@@ -278,6 +398,17 @@ export function StorefrontView({
       });
 
       if (res) {
+        const nextRecent = [
+          res.orderNumber,
+          ...recentOrders.filter((o) => o !== res.orderNumber),
+        ].slice(0, 8);
+        setRecentOrders(nextRecent);
+        try {
+          localStorage.setItem(RECENT_ORDERS_STORAGE_KEY, JSON.stringify(nextRecent));
+        } catch {
+          // Abaikan bila localStorage penuh/diblokir
+        }
+
         setConfirmed({
           orderNumber: res.orderNumber,
           subtotal,
@@ -400,6 +531,15 @@ export function StorefrontView({
                 {cat}
               </button>
             ))}
+            <span className="text-[#EAE0D2]" aria-hidden="true">|</span>
+            <button
+              type="button"
+              onClick={() => openTrackerForOrder(trackInput || recentOrders[0] || '')}
+              className="inline-flex items-center gap-1.5 text-[#9C5312] hover:text-[#231A16] font-semibold cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Clock className="w-3.5 h-3.5" />
+              Lacak Pesanan
+            </button>
           </nav>
 
           <button
@@ -434,6 +574,14 @@ export function StorefrontView({
                 >
                   Pesan Sekarang
                 </a>
+                <button
+                  type="button"
+                  onClick={() => openTrackerForOrder(trackInput || recentOrders[0] || '')}
+                  className="inline-flex items-center gap-2 px-4 py-3 rounded-xl border border-[#EAE0D2] bg-white hover:bg-[#F7F1E7] text-[#231A16] text-sm font-semibold transition-colors cursor-pointer"
+                >
+                  <Clock className="w-4 h-4 text-[#C26D1F]" />
+                  Lacak Pesanan
+                </button>
               </div>
             </div>
 
@@ -680,7 +828,7 @@ export function StorefrontView({
 
                 {/* Info Rekening Bank */}
                 {confirmed.paymentMethod === 'transfer' && (
-                  <div className="bg-[#FDFBF7] border border-[#EAE0D2] rounded-2xl p-4 text-left space-y-2">
+                  <div className="bg-[#FDFBF7] border border-[#EAE0D2] rounded-2xl p-4 text-left space-y-2.5">
                     <div className="flex items-center gap-2 text-xs font-semibold text-[#231A16]">
                       <Landmark className="w-4 h-4 text-[#C26D1F]" />
                       Informasi Transfer Bank
@@ -710,6 +858,9 @@ export function StorefrontView({
                         Nomor rekening akan dikirimkan penjual melalui WhatsApp setelah pesanan dikonfirmasi.
                       </p>
                     )}
+                    <p className="text-xs font-medium text-[#9C5312] bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+                      Silahkan kirim bukti transfer dan konfirmasi via WhatsApp.
+                    </p>
                   </div>
                 )}
 
@@ -724,6 +875,20 @@ export function StorefrontView({
                     Konfirmasi via WhatsApp
                   </a>
                 )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const ord = confirmed.orderNumber;
+                    setConfirmed(null);
+                    setDrawerOpen(false);
+                    openTrackerForOrder(ord);
+                  }}
+                  className="w-full py-2.5 rounded-xl bg-[#231A16] hover:bg-[#3A2C25] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <Clock className="w-3.5 h-3.5" />
+                  Lacak Status Pesanan
+                </button>
 
                 <button
                   type="button"
@@ -966,22 +1131,29 @@ export function StorefrontView({
                             ))}
                           </div>
 
-                          {paymentMethod === 'transfer' && hasBankInfo && (
-                            <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] px-3 py-2 text-[11px]">
-                              <div className="min-w-0">
-                                <span className="font-semibold text-[#231A16]">{config.bankName}</span>{' '}
-                                <span className="font-mono font-bold text-[#9C5312]">{config.bankAccountNumber}</span>
-                                {config.bankAccountHolder && (
-                                  <span className="block text-[#6B5B53]">a.n. {config.bankAccountHolder}</span>
-                                )}
-                              </div>
-                              <button
-                                type="button"
-                                onClick={handleCopyBank}
-                                className="px-2 py-1 rounded-lg bg-white border border-[#EAE0D2] font-semibold cursor-pointer shrink-0"
-                              >
-                                {copiedBank ? 'Tersalin' : 'Salin'}
-                              </button>
+                          {paymentMethod === 'transfer' && (
+                            <div className="mt-2.5 space-y-2 rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] px-3 py-2.5 text-[11px]">
+                              {hasBankInfo && (
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <span className="font-semibold text-[#231A16]">{config.bankName}</span>{' '}
+                                    <span className="font-mono font-bold text-[#9C5312]">{config.bankAccountNumber}</span>
+                                    {config.bankAccountHolder && (
+                                      <span className="block text-[#6B5B53]">a.n. {config.bankAccountHolder}</span>
+                                    )}
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={handleCopyBank}
+                                    className="px-2 py-1 rounded-lg bg-white border border-[#EAE0D2] font-semibold cursor-pointer shrink-0"
+                                  >
+                                    {copiedBank ? 'Tersalin' : 'Salin'}
+                                  </button>
+                                </div>
+                              )}
+                              <p className="text-[#9C5312] font-medium">
+                                Silahkan kirim bukti transfer dan konfirmasi via WhatsApp.
+                              </p>
                             </div>
                           )}
                         </div>
@@ -1021,6 +1193,290 @@ export function StorefrontView({
                 )}
               </form>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Modal Lacak Pesanan Publik */}
+      {trackOpen && (
+        <div className="fixed inset-0 z-[75] bg-[#231A16]/50 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div className="bg-white border border-[#EAE0D2] rounded-2xl max-w-lg w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#EAE0D2] flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Clock className="w-4 h-4 text-[#C26D1F]" />
+                <h2 className="font-display text-lg font-semibold text-[#231A16]">
+                  Lacak Pesanan Online
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTrackOpen(false)}
+                className="p-1.5 rounded-lg text-[#6B5B53] hover:bg-[#F7F1E7] cursor-pointer"
+                aria-label="Tutup pelacakan pesanan"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-5">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  openTrackerForOrder(trackInput);
+                }}
+                className="flex gap-2"
+              >
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-[#8E7D74] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={trackInput}
+                    onChange={(e) => setTrackInput(e.target.value)}
+                    placeholder="Masukkan nomor pesanan (mis. BN-ONL-123456)"
+                    className="w-full rounded-xl border border-[#E2D6C5] bg-[#FDFBF7] pl-9 pr-3 py-2.5 text-sm font-mono outline-none focus:border-[#C26D1F]"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="px-4 py-2.5 rounded-xl bg-[#231A16] hover:bg-[#C26D1F] text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer shrink-0"
+                >
+                  Lacak
+                </button>
+              </form>
+
+              {recentOrders.length > 0 && (
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-medium text-[#6B5B53]">
+                    Pesanan terakhir dari perangkat ini:
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {recentOrders.map((num) => (
+                      <button
+                        key={num}
+                        type="button"
+                        onClick={() => openTrackerForOrder(num)}
+                        className={`px-2.5 py-1 rounded-lg font-mono text-[11px] font-semibold border cursor-pointer transition-colors ${
+                          activeTrackId === num
+                            ? 'bg-[#231A16] border-[#231A16] text-white'
+                            : 'bg-[#FDFBF7] border-[#EAE0D2] text-[#231A16] hover:bg-[#F7F1E7]'
+                        }`}
+                      >
+                        #{num}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {trackLoading && (
+                <div className="bg-[#FDFBF7] border border-[#EAE0D2] rounded-2xl p-6 text-center text-xs text-[#6B5B53] animate-pulse">
+                  Memeriksa status pesanan...
+                </div>
+              )}
+
+              {!trackLoading && trackError && (
+                <div className="bg-rose-50 border border-rose-200 rounded-xl p-4 text-xs text-[#9F1239]">
+                  {trackError}
+                </div>
+              )}
+
+              {!trackLoading && !trackError && !trackedOrder && (
+                <div className="bg-[#FDFBF7] border border-[#EAE0D2] rounded-2xl p-6 text-center space-y-1.5">
+                  <p className="text-sm font-medium text-[#231A16]">
+                    Pantau Progres Pesanan Secara Real-Time
+                  </p>
+                  <p className="text-xs text-[#6B5B53]">
+                    Masukkan kode pesanan yang Anda terima setelah checkout (contoh: <span className="font-mono font-semibold">BN-ONL-123456</span>) untuk melihat status terbaru.
+                  </p>
+                </div>
+              )}
+
+              {!trackLoading && trackedOrder && (() => {
+                const currentStepIdx = TRACK_STEPS.findIndex(
+                  (s) => s.status === trackedOrder.status
+                );
+                const isCancelled = trackedOrder.status === 'cancelled';
+                const isSellerDeliv =
+                  trackedOrder.deliveryType === 'seller_delivery' ||
+                  trackedOrder.deliveryType === 'delivery';
+                const trackSubtotal =
+                  trackedOrder.subtotal ??
+                  trackedOrder.items.reduce((s, it) => s + it.price * it.qty, 0);
+                const trackShipping = trackedOrder.shippingFee ?? 0;
+                const deliveryText = isSellerDeliv
+                  ? 'Antar oleh Penjual'
+                  : trackedOrder.deliveryType === 'buyer_courier'
+                    ? 'Kurir Diatur Pembeli'
+                    : 'Ambil di Toko';
+                const paymentText =
+                  trackedOrder.paymentMethod === 'qris'
+                    ? 'QRIS'
+                    : trackedOrder.paymentMethod === 'transfer'
+                      ? 'Transfer Bank'
+                      : trackedOrder.paymentMethod === 'cash_pickup'
+                        ? 'Cash di Toko'
+                        : 'COD';
+                const trackWaUrl = adminWa
+                  ? `https://wa.me/${adminWa}?text=${encodeURIComponent(
+                      `Halo ${config.storeName}, saya ingin menanyakan / konfirmasi pesanan #${trackedOrder.orderNumber} (Total ${formatRp(trackedOrder.total)}).`
+                    )}`
+                  : '';
+
+                return (
+                  <div className="space-y-4">
+                    <div className="bg-[#FDFBF7] border border-[#EAE0D2] rounded-2xl p-4 space-y-4">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <p className="font-mono text-base font-bold text-[#231A16]">
+                            #{trackedOrder.orderNumber}
+                          </p>
+                          <p className="text-[11px] text-[#6B5B53] mt-0.5 tabular-nums">
+                            Dibuat: {formatDateTime(trackedOrder.createdAt)} · Update: {formatDateTime(trackedOrder.updatedAt)}
+                          </p>
+                        </div>
+                        <span className="text-xs font-semibold text-[#9C5312]">
+                          {deliveryText} · {paymentText}
+                        </span>
+                      </div>
+
+                      {isCancelled ? (
+                        <div className="bg-rose-50 border border-rose-200 rounded-xl p-3.5 flex items-start gap-2.5 text-xs text-[#9F1239]">
+                          <XCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                          <div>
+                            <p className="font-semibold">Pesanan Dibatalkan</p>
+                            <p className="mt-0.5">
+                              Silakan hubungi kami lewat WhatsApp jika ingin memesan ulang atau menanyakan detail pembatalan.
+                            </p>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-4 gap-2 pt-1">
+                          {TRACK_STEPS.map((step, idx) => {
+                            const reached = currentStepIdx >= idx;
+                            const isCurrent = currentStepIdx === idx;
+                            return (
+                              <div key={step.status} className="space-y-1.5 text-center">
+                                <div
+                                  className={`h-2 rounded-full transition-colors ${
+                                    reached ? 'bg-emerald-600' : 'bg-[#EAE0D2]'
+                                  }`}
+                                />
+                                <p
+                                  className={`text-[11px] leading-tight ${
+                                    isCurrent
+                                      ? 'font-bold text-emerald-800'
+                                      : reached
+                                        ? 'font-semibold text-[#231A16]'
+                                        : 'text-[#8E7D74]'
+                                  }`}
+                                >
+                                  {step.label}
+                                </p>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Rincian Item & Tagihan */}
+                    <div className="bg-white border border-[#EAE0D2] rounded-2xl p-4 space-y-3">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-[#231A16]">
+                        <PackageCheck className="w-4 h-4 text-[#C26D1F]" />
+                        Rincian Pesanan
+                      </div>
+                      <div className="space-y-1.5 text-xs">
+                        {trackedOrder.items.map((it, idx) => (
+                          <div
+                            key={`${trackedOrder.orderNumber}-${idx}`}
+                            className="flex justify-between gap-2 tabular-nums"
+                          >
+                            <span className="text-[#231A16]">
+                              {it.name} ({it.qty}x)
+                            </span>
+                            <span className="font-medium text-[#6B5B53] shrink-0">
+                              {formatRp(it.price * it.qty)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="pt-2.5 border-t border-[#F3ECE1] space-y-1 text-xs tabular-nums">
+                        {isSellerDeliv && (
+                          <>
+                            <div className="flex justify-between text-[#6B5B53]">
+                              <span>Subtotal Produk</span>
+                              <span>{formatRp(trackSubtotal)}</span>
+                            </div>
+                            <div className="flex justify-between text-[#6B5B53]">
+                              <span>
+                                Ongkos Kirim {trackedOrder.shippingConfirmed ? '(Final)' : '(Estimasi)'}
+                              </span>
+                              <span>{formatRp(trackShipping)}</span>
+                            </div>
+                          </>
+                        )}
+                        <div className="flex justify-between items-baseline pt-1">
+                          <span className="font-semibold text-[#231A16]">Total Tagihan</span>
+                          <span className="text-base font-bold text-[#9C5312]">
+                            {formatRp(trackedOrder.total)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Info Transfer Bank bila belum selesai */}
+                    {trackedOrder.paymentMethod === 'transfer' &&
+                      trackedOrder.status !== 'completed' &&
+                      trackedOrder.status !== 'cancelled' && (
+                        <div className="bg-[#FDFBF7] border border-[#EAE0D2] rounded-2xl p-4 space-y-2 text-xs">
+                          <div className="flex items-center gap-2 font-semibold text-[#231A16]">
+                            <Landmark className="w-4 h-4 text-[#C26D1F]" />
+                            Rekening Pembayaran
+                          </div>
+                          {hasBankInfo && (
+                            <div className="flex items-center justify-between gap-2 bg-white border border-[#EAE0D2] rounded-xl p-3">
+                              <div className="min-w-0">
+                                <p className="font-semibold text-[#231A16]">{config.bankName}</p>
+                                <p className="font-mono font-bold text-[#9C5312] tabular-nums">
+                                  {config.bankAccountNumber}
+                                </p>
+                                {config.bankAccountHolder && (
+                                  <p className="text-[11px] text-[#6B5B53]">
+                                    a.n. {config.bankAccountHolder}
+                                  </p>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={handleCopyBank}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#EAE0D2] text-[11px] font-semibold cursor-pointer shrink-0"
+                              >
+                                {copiedBank ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
+                                {copiedBank ? 'Tersalin' : 'Salin'}
+                              </button>
+                            </div>
+                          )}
+                          <p className="text-[#9C5312] font-medium">
+                            Silahkan kirim bukti transfer dan konfirmasi via WhatsApp.
+                          </p>
+                        </div>
+                      )}
+
+                    {trackWaUrl && (
+                      <a
+                        href={trackWaUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="w-full py-3 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                      >
+                        <MessageCircle className="w-4 h-4" />
+                        Hubungi / Kirim Bukti via WhatsApp
+                      </a>
+                    )}
+                  </div>
+                );
+              })()}
+            </div>
           </div>
         </div>
       )}

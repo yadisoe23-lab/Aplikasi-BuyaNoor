@@ -70,6 +70,7 @@ import {
   type PublicProduct,
   type PublicStoreConfig,
   type ReceiptData,
+  type StaffSheetsConfig,
   type StockSubTab,
   type TeamMember,
   type TransactionRecord,
@@ -131,10 +132,14 @@ const ROLE_LABEL: Record<UserRole, string> = {
 export default function App() {
   const { showToast } = useToast();
 
-  // Mode Katalog Online Publik (?store=1)
+  // Mode Katalog Online Publik (?store=1 atau ?track=...)
   const [viewMode, setViewMode] = useState<'admin' | 'storefront'>(() => {
     const params = new URLSearchParams(window.location.search);
-    return params.get('store') === '1' ? 'storefront' : 'admin';
+    return params.get('store') === '1' || Boolean(params.get('track')) ? 'storefront' : 'admin';
+  });
+  const [initialTrackOrder, setInitialTrackOrder] = useState<string>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('track')?.trim() || '';
   });
 
   // Google Maps Demo Key quota banner state
@@ -175,6 +180,10 @@ export default function App() {
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [hppDraft, setHppDraft] = useState<HppDraft | null>(null);
   const [privateSettings, setPrivateSettings] = useState<PrivateSettings>(DEFAULT_PRIVATE_SETTINGS);
+  const [staffSheetsConfig, setStaffSheetsConfig] = useState<StaffSheetsConfig>({
+    sheetsWebhookUrl: '',
+    sheetsAutoSync: false,
+  });
   const [teamMembers, setTeamMembers] = useState<TeamMember[]>([]);
 
   const initialOrdersLoadedRef = useRef(false);
@@ -351,11 +360,35 @@ export default function App() {
     return unsub;
   }, []);
 
-  // Staff real-time listeners (publicProducts, orders, notifications)
+  // Staff real-time listeners (publicProducts, orders, notifications, staffIntegrations/sheets)
   useEffect(() => {
-    if (!authReady || !isStaff) return;
+    if (!authReady || !isStaff) {
+      setStaffSheetsConfig({ sheetsWebhookUrl: '', sheetsAutoSync: false });
+      return;
+    }
 
     const unsubs: Array<() => void> = [];
+
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'staffIntegrations', 'sheets'),
+        (snap) => {
+          if (snap.exists()) {
+            const d = snap.data() as Partial<StaffSheetsConfig>;
+            setStaffSheetsConfig({
+              sheetsWebhookUrl: d.sheetsWebhookUrl || '',
+              sheetsAutoSync: Boolean(d.sheetsAutoSync),
+              updatedAt: d.updatedAt ?? null,
+            });
+          } else {
+            setStaffSheetsConfig({ sheetsWebhookUrl: '', sheetsAutoSync: false });
+          }
+        },
+        () => {
+          // Belum ada konfigurasi sinkronisasi staff
+        }
+      )
+    );
 
     unsubs.push(
       onSnapshot(
@@ -523,14 +556,41 @@ export default function App() {
         (snap) => {
           if (snap.exists()) {
             const d = snap.data() as Partial<PrivateSettings>;
+            const nextUrl = (d.sheetsWebhookUrl || '').trim();
+            const nextAuto = Boolean(d.sheetsAutoSync);
             setPrivateSettings({
               defaultLowStock: d.defaultLowStock ?? 5,
               soundEnabled: d.soundEnabled ?? true,
               seededDemo: d.seededDemo ?? false,
-              sheetsWebhookUrl: d.sheetsWebhookUrl || '',
-              sheetsAutoSync: d.sheetsAutoSync ?? false,
+              sheetsWebhookUrl: nextUrl,
+              sheetsAutoSync: nextAuto,
               updatedAt: d.updatedAt ?? null,
             });
+
+            // Backfill konfigurasi Google Sheets ke staffIntegrations/sheets agar Admin Kasir & Kasir ikut sinkron
+            if (nextUrl || nextAuto) {
+              void getDoc(doc(db, 'staffIntegrations', 'sheets'))
+                .then((staffSnap) => {
+                  const current = staffSnap.exists()
+                    ? (staffSnap.data() as Partial<StaffSheetsConfig>)
+                    : null;
+                  if (
+                    !staffSnap.exists() ||
+                    (current?.sheetsWebhookUrl || '') !== nextUrl ||
+                    Boolean(current?.sheetsAutoSync) !== nextAuto
+                  ) {
+                    return setDoc(doc(db, 'staffIntegrations', 'sheets'), {
+                      sheetsWebhookUrl: nextUrl,
+                      sheetsAutoSync: nextAuto,
+                      updatedAt: serverTimestamp(),
+                    });
+                  }
+                  return undefined;
+                })
+                .catch(() => {
+                  // Abaikan bila gagal backfill otomatis
+                });
+            }
           }
         },
         () => {
@@ -565,6 +625,8 @@ export default function App() {
       url.searchParams.set('store', '1');
     } else {
       url.searchParams.delete('store');
+      url.searchParams.delete('track');
+      setInitialTrackOrder('');
     }
     window.history.replaceState({}, '', url.toString());
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1199,17 +1261,15 @@ export default function App() {
         });
       }
 
-      if (isAdmin) {
-        void syncTransactionToSheets({
-          orderNumber,
-          source: 'POS',
-          customerName: payload.customerName,
-          items: payload.items,
-          paymentMethod: payload.paymentMethod,
-          total: payload.total,
-          estimatedProfit: Math.round(estProfit),
-        });
-      }
+      void syncTransactionToSheets({
+        orderNumber,
+        source: 'POS',
+        customerName: payload.customerName,
+        items: payload.items,
+        paymentMethod: payload.paymentMethod,
+        total: payload.total,
+        estimatedProfit: isAdminKasir ? Math.round(estProfit) : 0,
+      });
 
       const receipt: ReceiptData = {
         orderNumber,
@@ -1239,8 +1299,13 @@ export default function App() {
     total: number;
     estimatedProfit: number;
   }) => {
-    const webhookUrl = privateSettings.sheetsWebhookUrl?.trim();
-    if (!privateSettings.sheetsAutoSync || !webhookUrl) return;
+    const webhookUrl = (
+      staffSheetsConfig.sheetsWebhookUrl ||
+      privateSettings.sheetsWebhookUrl ||
+      ''
+    ).trim();
+    const autoSync = Boolean(staffSheetsConfig.sheetsAutoSync || privateSettings.sheetsAutoSync);
+    if (!autoSync || !webhookUrl) return;
     try {
       const itemsSummary = txPayload.items.map((i) => `${i.name} (${i.qty}x)`).join(', ');
       const res = await fetch('/api/sheets/sync', {
@@ -1322,6 +1387,20 @@ export default function App() {
       }
 
       batch.set(doc(db, 'orders', orderId), orderDoc);
+      batch.set(doc(db, 'publicOrderTracking', orderNumber), {
+        orderId,
+        orderNumber,
+        status: 'pending',
+        deliveryType: payload.deliveryType,
+        paymentMethod: payload.paymentMethod,
+        items: payload.items,
+        subtotal: payload.subtotal,
+        shippingFee: payload.shippingFee,
+        shippingConfirmed: payload.shippingConfirmed,
+        total: payload.total,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
       batch.set(doc(db, 'notifications', notifId), {
         type: 'online_order',
         title: `Pesanan Online Baru #${orderNumber}`,
@@ -1347,11 +1426,40 @@ export default function App() {
       order.subtotal ?? order.items.reduce((s, it) => s + it.price * it.qty, 0);
     const nextTotal = subtotal + realShippingFee;
     try {
-      await updateDoc(doc(db, 'orders', order.id), {
-        shippingFee: realShippingFee,
-        total: nextTotal,
-        shippingConfirmed: true,
-        updatedAt: serverTimestamp(),
+      await runTransaction(db, async (tx) => {
+        const trackingRef = doc(db, 'publicOrderTracking', order.orderNumber);
+        const trackingSnap = await tx.get(trackingRef);
+
+        tx.update(doc(db, 'orders', order.id), {
+          shippingFee: realShippingFee,
+          total: nextTotal,
+          shippingConfirmed: true,
+          updatedAt: serverTimestamp(),
+        });
+
+        if (trackingSnap.exists()) {
+          tx.update(trackingRef, {
+            shippingFee: realShippingFee,
+            total: nextTotal,
+            shippingConfirmed: true,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          tx.set(trackingRef, {
+            orderId: order.id,
+            orderNumber: order.orderNumber,
+            status: order.status,
+            deliveryType: order.deliveryType,
+            paymentMethod: order.paymentMethod,
+            items: order.items,
+            subtotal,
+            shippingFee: realShippingFee,
+            shippingConfirmed: true,
+            total: nextTotal,
+            createdAt: order.createdAt ?? serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
       });
       showToast(`Ongkir pesanan #${order.orderNumber} diperbarui ke ${formatRp(realShippingFee)}.`);
     } catch (err) {
@@ -1369,14 +1477,20 @@ export default function App() {
 
       const lowAlerts: Array<{ prod: PublicProduct; nextStock: number }> = [];
 
+      let completedProfit = 0;
+
       await runTransaction(db, async (tx) => {
         let estProfit = 0;
+        const trackingRef = doc(db, 'publicOrderTracking', order.orderNumber);
+        const trackingSnap = await tx.get(trackingRef);
+        const prodSnaps = shouldDeduct
+          ? await Promise.all(
+              order.items.map((it) => tx.get(doc(db, 'publicProducts', it.productId)))
+            )
+          : [];
 
         if (shouldDeduct) {
-          const snaps = await Promise.all(
-            order.items.map((it) => tx.get(doc(db, 'publicProducts', it.productId)))
-          );
-          snaps.forEach((snap, idx) => {
+          prodSnaps.forEach((snap, idx) => {
             const it = order.items[idx];
             if (!snap.exists()) return;
             const data = snap.data() as Omit<PublicProduct, 'id'>;
@@ -1400,13 +1514,14 @@ export default function App() {
               estProfit += (it.price - hpp) * it.qty;
             });
           }
+          completedProfit = isAdminKasir ? Math.round(estProfit) : 0;
           tx.set(doc(db, 'transactions', `tx_onl_${order.id}`), {
             orderNumber: order.orderNumber,
             source: 'online',
             customerName: order.customerName,
             items: order.items,
             total: order.total,
-            estimatedProfit: isAdminKasir ? Math.round(estProfit) : 0,
+            estimatedProfit: completedProfit,
             paymentMethod: order.paymentMethod,
             createdAt: serverTimestamp(),
           });
@@ -1417,6 +1532,30 @@ export default function App() {
           stockDeducted: order.stockDeducted || shouldDeduct,
           updatedAt: serverTimestamp(),
         });
+
+        if (trackingSnap.exists()) {
+          tx.update(trackingRef, {
+            status: nextStatus,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          const fallbackSubtotal =
+            order.subtotal ?? order.items.reduce((s, it) => s + it.price * it.qty, 0);
+          tx.set(trackingRef, {
+            orderId: order.id,
+            orderNumber: order.orderNumber,
+            status: nextStatus,
+            deliveryType: order.deliveryType,
+            paymentMethod: order.paymentMethod,
+            items: order.items,
+            subtotal: fallbackSubtotal,
+            shippingFee: order.shippingFee ?? 0,
+            shippingConfirmed: Boolean(order.shippingConfirmed),
+            total: order.total,
+            createdAt: order.createdAt ?? serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
       });
 
       for (const a of lowAlerts) {
@@ -1429,12 +1568,7 @@ export default function App() {
         });
       }
 
-      if (shouldRecordTx && isAdmin) {
-        let estProfit = 0;
-        order.items.forEach((it) => {
-          const hpp = costs[it.productId]?.hpp ?? Math.round(it.price * 0.6);
-          estProfit += (it.price - hpp) * it.qty;
-        });
+      if (shouldRecordTx) {
         void syncTransactionToSheets({
           orderNumber: order.orderNumber,
           source: 'Online',
@@ -1442,7 +1576,7 @@ export default function App() {
           items: order.items,
           paymentMethod: order.paymentMethod,
           total: order.total,
-          estimatedProfit: Math.round(estProfit),
+          estimatedProfit: completedProfit,
         });
       }
 
@@ -1458,6 +1592,7 @@ export default function App() {
     priv: Omit<PrivateSettings, 'updatedAt'>
   ) => {
     try {
+      const cleanWebhook = (priv.sheetsWebhookUrl || '').trim();
       const batch = writeBatch(db);
       batch.set(doc(db, 'publicStoreConfig', 'default'), {
         ...pub,
@@ -1465,6 +1600,12 @@ export default function App() {
       });
       batch.set(doc(db, 'privateSettings', 'default'), {
         ...priv,
+        sheetsWebhookUrl: cleanWebhook,
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'staffIntegrations', 'sheets'), {
+        sheetsWebhookUrl: cleanWebhook,
+        sheetsAutoSync: Boolean(priv.sheetsAutoSync),
         updatedAt: serverTimestamp(),
       });
       await batch.commit();
@@ -1500,6 +1641,7 @@ export default function App() {
           config={publicConfig}
           products={publicProducts}
           loading={publicLoading}
+          initialTrackOrder={initialTrackOrder}
           onSubmitOrder={handleSubmitOnlineOrder}
           onBackToAdmin={() => switchMode('admin')}
         />
@@ -1874,6 +2016,9 @@ export default function App() {
                 storeName={publicConfig.storeName}
                 qrisImageUrl={publicConfig.qrisImageUrl}
                 qrisPayload={publicConfig.qrisPayload}
+                bankName={publicConfig.bankName}
+                bankAccountNumber={publicConfig.bankAccountNumber}
+                bankAccountHolder={publicConfig.bankAccountHolder}
                 onConfirmPayment={handleConfirmPosPayment}
                 onOpenReceipt={(r) => setActiveReceipt(r)}
               />

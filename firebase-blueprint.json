@@ -199,6 +199,37 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["defaultLowStock", "soundEnabled", "seededDemo", "updatedAt"]
+    },
+    "StaffSheetsConfig": {
+      "title": "StaffSheetsConfig",
+      "description": "Konfigurasi webhook Google Sheets yang dapat dibaca seluruh staf kasir aktif untuk sinkronisasi otomatis.",
+      "type": "object",
+      "properties": {
+        "sheetsWebhookUrl": { "type": "string", "maxLength": 500 },
+        "sheetsAutoSync": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sheetsWebhookUrl", "sheetsAutoSync", "updatedAt"]
+    },
+    "PublicOrderTracking": {
+      "title": "PublicOrderTracking",
+      "description": "Ringkasan pelacakan pesanan non-PII yang dapat diakses pembeli melalui nomor pesanan.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orderNumber": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "status": { "type": "string", "enum": ["pending", "processing", "ready", "completed", "cancelled"] },
+        "deliveryType": { "type": "string", "enum": ["pickup", "buyer_courier", "seller_delivery", "delivery"] },
+        "paymentMethod": { "type": "string", "enum": ["qris", "transfer", "cash_pickup", "cod"] },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "shippingFee": { "type": "number" },
+        "shippingConfirmed": { "type": "boolean" },
+        "total": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "orderNumber", "status", "deliveryType", "paymentMethod", "items", "total", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -249,6 +280,14 @@
     "/privateSettings/{settingId}": {
       "schema": { "$ref": "#/entities/PrivateSettings" },
       "description": "Pengaturan operasional privat pemilik."
+    },
+    "/staffIntegrations/{integrationId}": {
+      "schema": { "$ref": "#/entities/StaffSheetsConfig" },
+      "description": "Konfigurasi integrasi staf (Google Sheets sync) untuk Admin, Admin Kasir, dan Kasir."
+    },
+    "/publicOrderTracking/{orderNumber}": {
+      "schema": { "$ref": "#/entities/PublicOrderTracking" },
+      "description": "Data status pelacakan pesanan non-PII untuk pembeli berdasarkan nomor pesanan."
     }
   }
 }

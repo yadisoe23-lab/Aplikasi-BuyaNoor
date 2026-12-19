@@ -11,6 +11,8 @@ import {
   CheckCircle2,
   X,
   Landmark,
+  Copy,
+  Check,
 } from 'lucide-react';
 import type {
   OrderItem,
@@ -34,6 +36,9 @@ interface PosViewProps {
   storeName: string;
   qrisImageUrl?: string;
   qrisPayload?: string;
+  bankName?: string;
+  bankAccountNumber?: string;
+  bankAccountHolder?: string;
   onConfirmPayment: (payload: {
     customerName: string;
     items: OrderItem[];
@@ -52,6 +57,9 @@ export function PosView({
   storeName,
   qrisImageUrl,
   qrisPayload,
+  bankName,
+  bankAccountNumber,
+  bankAccountHolder,
   onConfirmPayment,
   onOpenReceipt,
 }: PosViewProps) {
@@ -60,6 +68,8 @@ export function PosView({
   const [customerName, setCustomerName] = useState('');
   const [cart, setCart] = useState<OrderItem[]>([]);
   const [qrisOpen, setQrisOpen] = useState(false);
+  const [transferOpen, setTransferOpen] = useState(false);
+  const [copiedBank, setCopiedBank] = useState(false);
   const [showStaticQris, setShowStaticQris] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
@@ -141,6 +151,7 @@ export function PosView({
         setCart([]);
         setCustomerName('');
         setQrisOpen(false);
+        setTransferOpen(false);
         setShowStaticQris(false);
         onOpenReceipt(receipt);
       }
@@ -149,7 +160,7 @@ export function PosView({
     }
   };
 
-  const openDraftReceipt = () => {
+  const openDraftReceipt = (method: PaymentMethod = 'qris') => {
     if (cart.length === 0) return;
     onOpenReceipt({
       orderNumber: `DRAFT-${String(Date.now()).slice(-4)}`,
@@ -157,11 +168,24 @@ export function PosView({
       customerName: customerName.trim() || 'Pelanggan Umum',
       items: cart,
       total: cartTotal,
-      paymentMethod: 'qris',
+      paymentMethod: method,
       statusLabel: 'BELUM LUNAS',
       source: 'pos',
     });
   };
+
+  const handleCopyBank = async () => {
+    if (!bankAccountNumber) return;
+    try {
+      await navigator.clipboard.writeText(bankAccountNumber);
+      setCopiedBank(true);
+      window.setTimeout(() => setCopiedBank(false), 2000);
+    } catch {
+      // Abaikan jika clipboard diblokir browser
+    }
+  };
+
+  const hasBankInfo = Boolean(bankName && bankAccountNumber);
 
   return (
     <div className="space-y-6">
@@ -458,7 +482,7 @@ export function PosView({
               <button
                 type="button"
                 disabled={cart.length === 0 || submitting}
-                onClick={() => handleCheckout('transfer')}
+                onClick={() => setTransferOpen(true)}
                 className="py-2.5 px-3 rounded-xl border border-[#EAE0D2] hover:bg-[#F7F1E7] disabled:opacity-50 text-[#231A16] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
               >
                 <Landmark className="w-3.5 h-3.5" />
@@ -469,7 +493,7 @@ export function PosView({
             <button
               type="button"
               disabled={cart.length === 0}
-              onClick={openDraftReceipt}
+              onClick={() => openDraftReceipt('qris')}
               className="w-full py-2.5 px-3 rounded-xl bg-[#231A16] hover:bg-[#3A2C25] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
             >
               <Receipt className="w-3.5 h-3.5" />
@@ -559,7 +583,94 @@ export function PosView({
               </button>
               <button
                 type="button"
-                onClick={openDraftReceipt}
+                onClick={() => openDraftReceipt('qris')}
+                className="w-full py-2.5 rounded-xl border border-[#EAE0D2] bg-white hover:bg-[#F7F1E7] text-[#231A16] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Receipt className="w-3.5 h-3.5" />
+                Cetak / Preview Draft Struk
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Transfer Bank */}
+      {transferOpen && (
+        <div className="fixed inset-0 z-[70] bg-[#231A16]/50 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div className="bg-white border border-[#EAE0D2] rounded-2xl max-w-sm w-full p-6 text-center space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-lg font-semibold text-[#231A16] inline-flex items-center gap-2">
+                <Landmark className="w-4 h-4 text-[#C26D1F]" />
+                Pembayaran Transfer Bank
+              </h3>
+              <button
+                type="button"
+                onClick={() => setTransferOpen(false)}
+                className="text-[#6B5B53] hover:text-[#231A16] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-[#FDFBF7] border border-[#EAE0D2] rounded-xl p-3">
+              <p className="text-xs text-[#6B5B53]">Nominal Transfer</p>
+              <p className="text-2xl font-bold text-[#9C5312] tabular-nums mt-0.5">
+                {formatRp(cartTotal)}
+              </p>
+            </div>
+
+            <div className="bg-[#FDFBF7] border border-[#EAE0D2] rounded-xl p-4 text-left space-y-2">
+              <p className="text-xs font-semibold text-[#231A16]">Rekening Tujuan</p>
+              {hasBankInfo ? (
+                <div className="flex items-center justify-between gap-3 bg-white border border-[#EAE0D2] rounded-xl p-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-[#231A16]">{bankName}</p>
+                    <p className="font-mono text-base font-bold text-[#9C5312] tabular-nums mt-0.5">
+                      {bankAccountNumber}
+                    </p>
+                    {bankAccountHolder && (
+                      <p className="text-[11px] text-[#6B5B53] mt-0.5">
+                        a.n. {bankAccountHolder}
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCopyBank}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#EAE0D2] bg-[#FDFBF7] hover:bg-[#F7F1E7] text-[11px] font-semibold text-[#231A16] cursor-pointer shrink-0"
+                  >
+                    {copiedBank ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-700" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    {copiedBank ? 'Tersalin' : 'Salin'}
+                  </button>
+                </div>
+              ) : (
+                <p className="text-xs text-[#6B5B53] bg-white border border-[#EAE0D2] rounded-xl p-3">
+                  Nomor rekening belum diatur. Pemilik dapat mengisi nama bank &amp; nomor rekening di menu Pengaturan agar muncul di kasir.
+                </p>
+              )}
+            </div>
+
+            <p className="text-xs text-[#6B5B53]">
+              Minta pelanggan menunjukkan bukti transfer berhasil sesuai nominal di atas sebelum menekan tombol konfirmasi lunas.
+            </p>
+
+            <div className="space-y-2">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => handleCheckout('transfer')}
+                className="w-full py-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                {submitting ? 'Memproses...' : 'Konfirmasi Lunas & Cetak Struk'}
+              </button>
+              <button
+                type="button"
+                onClick={() => openDraftReceipt('transfer')}
                 className="w-full py-2.5 rounded-xl border border-[#EAE0D2] bg-white hover:bg-[#F7F1E7] text-[#231A16] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
               >
                 <Receipt className="w-3.5 h-3.5" />
