@@ -166,8 +166,6 @@ export function StorefrontView({
   } | null>(null);
   const [selectedZoneId, setSelectedZoneId] = useState<string>(availableZones[0]?.id || '');
 
-  const [showStaticQris, setShowStaticQris] = useState(false);
-  const [showTrackStaticQris, setShowTrackStaticQris] = useState(false);
   const [showCompletedPayment, setShowCompletedPayment] = useState(false);
   const [copiedBank, setCopiedBank] = useState(false);
   const [copiedAddress, setCopiedAddress] = useState(false);
@@ -293,7 +291,6 @@ export function StorefrontView({
   };
 
   useEffect(() => {
-    setShowTrackStaticQris(false);
     setShowCompletedPayment(false);
   }, [activeTrackId]);
 
@@ -491,7 +488,6 @@ export function StorefrontView({
           distanceKm:
             deliveryType === 'seller_delivery' && !useZoneFallback ? routeInfo?.distanceKm : undefined,
         });
-        setShowStaticQris(false);
         setCart([]);
         setCustomerName('');
         setCustomerPhone('');
@@ -845,13 +841,13 @@ export function StorefrontView({
                 {confirmed.paymentMethod === 'qris' && (
                   <div className="bg-[#FDFBF7] border border-[#EAE0D2] rounded-2xl p-4 flex flex-col items-center gap-3">
                     <p className="text-xs font-semibold text-[#231A16]">
-                      {confirmedDynamicQris && !showStaticQris
+                      {confirmedDynamicQris
                         ? 'Scan QRIS Dinamis (Nominal Otomatis)'
                         : 'Scan QRIS untuk Pembayaran'}
                     </p>
 
                     <div ref={confirmedQrRef} className="inline-flex justify-center">
-                      {confirmedDynamicQris && !showStaticQris ? (
+                      {confirmedDynamicQris ? (
                         <div className="bg-white p-3 rounded-xl border border-[#EAE0D2]">
                           <QRCodeSVG value={confirmedDynamicQris} size={190} level="M" />
                         </div>
@@ -877,7 +873,7 @@ export function StorefrontView({
                         onClick={() =>
                           void handleDownloadQrisPng({
                             container: confirmedQrRef.current,
-                            useStaticImg: Boolean(!(confirmedDynamicQris && !showStaticQris) && config.qrisImageUrl),
+                            useStaticImg: Boolean(!confirmedDynamicQris && config.qrisImageUrl),
                             orderNumber: confirmed.orderNumber,
                             amount: confirmed.total,
                           })
@@ -887,20 +883,10 @@ export function StorefrontView({
                         <Download className="w-3.5 h-3.5 text-[#C26D1F]" />
                         {downloadingQris ? 'Menyiapkan...' : 'Download QRIS (PNG)'}
                       </button>
-
-                      {confirmedDynamicQris && config.qrisImageUrl && (
-                        <button
-                          type="button"
-                          onClick={() => setShowStaticQris((v) => !v)}
-                          className="text-[11px] font-semibold text-[#9C5312] underline cursor-pointer"
-                        >
-                          {showStaticQris ? 'Gunakan QRIS Dinamis Otomatis' : 'Lihat Gambar QRIS Statis Asli'}
-                        </button>
-                      )}
                     </div>
 
                     <p className="text-[11px] text-[#6B5B53]">
-                      {confirmedDynamicQris && !showStaticQris
+                      {confirmedDynamicQris
                         ? `Nominal ${formatRp(confirmed.total)} otomatis terisi di aplikasi pembayaran Anda.`
                         : `Pastikan nominal sesuai total ${formatRp(confirmed.total)} lalu konfirmasi via WhatsApp.`}
                     </p>
@@ -1621,13 +1607,13 @@ export function StorefrontView({
                           {shouldShowPaymentPanel && trackedOrder.paymentMethod === 'qris' && (
                             <div className="bg-[#FDFBF7] border border-[#EAE0D2] rounded-2xl p-4 flex flex-col items-center gap-3 text-center">
                               <p className="text-xs font-semibold text-[#231A16]">
-                                {trackedDynamicQris && !showTrackStaticQris
+                                {trackedDynamicQris
                                   ? `QRIS Dinamis · ${formatRp(trackedOrder.total)}`
                                   : `QRIS Pembayaran · ${formatRp(trackedOrder.total)}`}
                               </p>
 
                               <div ref={trackQrRef} className="inline-flex justify-center">
-                                {trackedDynamicQris && !showTrackStaticQris ? (
+                                {trackedDynamicQris ? (
                                   <div className="bg-white p-3 rounded-xl border border-[#EAE0D2]">
                                     <QRCodeSVG value={trackedDynamicQris} size={180} level="M" />
                                   </div>
@@ -1654,7 +1640,7 @@ export function StorefrontView({
                                     void handleDownloadQrisPng({
                                       container: trackQrRef.current,
                                       useStaticImg: Boolean(
-                                        !(trackedDynamicQris && !showTrackStaticQris) && config.qrisImageUrl
+                                        !trackedDynamicQris && config.qrisImageUrl
                                       ),
                                       orderNumber: trackedOrder.orderNumber,
                                       amount: trackedOrder.total,
@@ -1665,16 +1651,6 @@ export function StorefrontView({
                                   <Download className="w-3.5 h-3.5 text-[#C26D1F]" />
                                   {downloadingQris ? 'Menyiapkan...' : 'Download QRIS (PNG)'}
                                 </button>
-
-                                {trackedDynamicQris && config.qrisImageUrl && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setShowTrackStaticQris((v) => !v)}
-                                    className="text-[11px] font-semibold text-[#9C5312] underline cursor-pointer"
-                                  >
-                                    {showTrackStaticQris ? 'Gunakan QRIS Dinamis' : 'Lihat Gambar QRIS Statis'}
-                                  </button>
-                                )}
                               </div>
                             </div>
                           )}

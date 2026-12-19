@@ -529,7 +529,18 @@ app.post('/api/sheets/sync', async (req, res) => {
       });
     }
 
-    return res.json({ ok: true, profitComputedOnServer });
+    let upstreamJson: { ok?: boolean; updated?: boolean } | null = null;
+    try {
+      upstreamJson = JSON.parse(text) as { ok?: boolean; updated?: boolean };
+    } catch {
+      upstreamJson = null;
+    }
+
+    return res.json({
+      ok: true,
+      profitComputedOnServer,
+      updated: Boolean(upstreamJson?.updated),
+    });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Gagal terhubung ke Google Sheets.';
     console.error('[Sheets Sync Error]', msg);

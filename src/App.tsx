@@ -32,6 +32,8 @@ import {
   Store,
   CreditCard,
   Cookie,
+  FileSpreadsheet,
+  X,
 } from 'lucide-react';
 import {
   auth,
@@ -163,6 +165,10 @@ export default function App() {
     price: number;
   } | null>(null);
   const [activeReceipt, setActiveReceipt] = useState<ReceiptData | null>(null);
+  const [sheetDuplicateNotice, setSheetDuplicateNotice] = useState<{
+    orderNumber: string;
+    source: 'POS' | 'Online';
+  } | null>(null);
   const [sessionReceipts, setSessionReceipts] = useState<ReceiptData[]>([]);
   const [seeding, setSeeding] = useState(false);
 
@@ -1346,7 +1352,7 @@ export default function App() {
       computeProfitOnServer?: boolean;
       force?: boolean;
       silent?: boolean;
-    }): Promise<boolean> => {
+    }): Promise<{ ok: boolean; updated: boolean }> => {
       let webhookUrl = (
         staffSheetsConfig.sheetsWebhookUrl ||
         privateSettings.sheetsWebhookUrl ||
@@ -1384,11 +1390,11 @@ export default function App() {
             'info'
           );
         }
-        return false;
+        return { ok: false, updated: false };
       }
 
       if (!txPayload.force && !autoSync) {
-        return false;
+        return { ok: false, updated: false };
       }
 
       try {
@@ -1431,9 +1437,20 @@ export default function App() {
               'info'
             );
           }
-          return false;
+          return { ok: false, updated: false };
         }
-        return true;
+        const json = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          updated?: boolean;
+        };
+        const isUpdated = Boolean(json?.updated);
+        if (isUpdated && !txPayload.silent) {
+          setSheetDuplicateNotice({
+            orderNumber: txPayload.orderNumber,
+            source: txPayload.source,
+          });
+        }
+        return { ok: true, updated: isUpdated };
       } catch {
         if (!txPayload.silent) {
           showToast(
@@ -1441,7 +1458,7 @@ export default function App() {
             'info'
           );
         }
-        return false;
+        return { ok: false, updated: false };
       }
     },
     [
@@ -1792,7 +1809,7 @@ export default function App() {
         estProfit += (it.price - hpp) * it.qty;
       });
     }
-    const ok = await syncTransactionToSheets({
+    const res = await syncTransactionToSheets({
       orderNumber: order.orderNumber,
       source: 'Online',
       customerName: order.customerName,
@@ -1804,7 +1821,7 @@ export default function App() {
       computeProfitOnServer: !isAdminKasir,
       force: true,
     });
-    if (ok) {
+    if (res.ok && !res.updated) {
       showToast(`Pesanan #${order.orderNumber} berhasil dikirim ke Google Sheets!`);
     }
   };
@@ -1819,7 +1836,7 @@ export default function App() {
             }, 0)
           )
         : t.estimatedProfit;
-    const ok = await syncTransactionToSheets({
+    const res = await syncTransactionToSheets({
       orderNumber: t.orderNumber,
       source: t.source === 'online' ? 'Online' : 'POS',
       customerName: t.customerName,
@@ -1830,8 +1847,197 @@ export default function App() {
       date: t.createdAt?.toDate ? t.createdAt.toDate().toLocaleString('id-ID') : undefined,
       force: true,
     });
-    if (ok) {
+    if (res.ok && !res.updated) {
       showToast(`Transaksi #${t.orderNumber} berhasil dikirim ke Google Sheets!`);
+    }
+  };
+
+  const handleDeleteTransactions = async (
+    txList: TransactionRecord[],
+    restoreStock: boolean
+  ) => {
+    if (!isAdminKasir || txList.length === 0) return;
+    try {
+      let restoredProductOps = 0;
+      const chunkSize = 40;
+      for (let start = 0; start < txList.length; start += chunkSize) {
+        const chunk = txList.slice(start, start + chunkSize);
+        await runTransaction(db, async (trx) => {
+          const linkedOrderRefs = restoreStock
+            ? chunk
+                .filter((t) => t.source === 'online')
+                .map((t) => ({
+                  txId: t.id,
+                  order: orders.find((o) => o.orderNumber === t.orderNumber) || null,
+                }))
+                .filter((pair): pair is { txId: string; order: OnlineOrder } => Boolean(pair.order))
+            : [];
+
+          const uniqueOrderById = new Map<string, OnlineOrder>();
+          linkedOrderRefs.forEach(({ order }) => uniqueOrderById.set(order.id, order));
+          const uniqueOrders = Array.from(uniqueOrderById.values());
+
+          const uniqueProductIds = restoreStock
+            ? Array.from(
+                new Set(
+                  chunk.flatMap((t) =>
+                    (t.items || []).map((it) => it.productId).filter(Boolean)
+                  )
+                )
+              )
+            : [];
+
+          const [orderSnaps, prodSnaps] = await Promise.all([
+            Promise.all(uniqueOrders.map((o) => trx.get(doc(db, 'orders', o.id)))),
+            Promise.all(uniqueProductIds.map((pid) => trx.get(doc(db, 'publicProducts', pid)))),
+          ]);
+
+          const orderSnapMap = new Map<string, { refId: string; stockDeducted: boolean }>();
+          orderSnaps.forEach((snap, idx) => {
+            const ord = uniqueOrders[idx];
+            if (snap.exists()) {
+              const data = snap.data() as Partial<OnlineOrder>;
+              orderSnapMap.set(ord.orderNumber, {
+                refId: ord.id,
+                stockDeducted: Boolean(data.stockDeducted),
+              });
+            }
+          });
+
+          if (restoreStock) {
+            const restoreQtyMap = new Map<string, number>();
+            const ordersToUnmark = new Set<string>();
+
+            chunk.forEach((t) => {
+              let allowRestoreForTx = t.source === 'pos';
+              if (t.source === 'online') {
+                const linked = orderSnapMap.get(t.orderNumber);
+                if (linked && linked.stockDeducted) {
+                  allowRestoreForTx = true;
+                  ordersToUnmark.add(linked.refId);
+                }
+              }
+              if (allowRestoreForTx) {
+                (t.items || []).forEach((it) => {
+                  if (!it.productId || !it.qty) return;
+                  restoreQtyMap.set(
+                    it.productId,
+                    (restoreQtyMap.get(it.productId) ?? 0) + it.qty
+                  );
+                });
+              }
+            });
+
+            prodSnaps.forEach((snap, idx) => {
+              const pid = uniqueProductIds[idx];
+              const deltaQty = restoreQtyMap.get(pid) ?? 0;
+              if (!snap.exists() || deltaQty <= 0) return;
+              const data = snap.data() as Omit<PublicProduct, 'id'>;
+              trx.update(doc(db, 'publicProducts', pid), {
+                stock: (data.stock || 0) + deltaQty,
+                sold: Math.max(0, (data.sold || 0) - deltaQty),
+                updatedAt: serverTimestamp(),
+              });
+              restoredProductOps += 1;
+            });
+
+            ordersToUnmark.forEach((orderId) => {
+              trx.update(doc(db, 'orders', orderId), {
+                stockDeducted: false,
+                updatedAt: serverTimestamp(),
+              });
+            });
+          }
+
+          chunk.forEach((t) => {
+            trx.delete(doc(db, 'transactions', t.id));
+          });
+        });
+      }
+
+      showToast(
+        restoreStock && restoredProductOps > 0
+          ? `${txList.length} riwayat transaksi dihapus & stok produk terkait berhasil dikembalikan.`
+          : `${txList.length} riwayat transaksi berhasil dihapus dari log aplikasi.`
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, 'transactions');
+    }
+  };
+
+  const handleDeleteOrders = async (
+    orderList: OnlineOrder[],
+    restoreStock: boolean
+  ) => {
+    if (!isAdminKasir || orderList.length === 0) return;
+    try {
+      let restoredProductOps = 0;
+      const chunkSize = 40;
+      for (let start = 0; start < orderList.length; start += chunkSize) {
+        const chunk = orderList.slice(start, start + chunkSize);
+        await runTransaction(db, async (trx) => {
+          const uniqueProductIds = restoreStock
+            ? Array.from(
+                new Set(
+                  chunk.flatMap((o) =>
+                    (o.items || []).map((it) => it.productId).filter(Boolean)
+                  )
+                )
+              )
+            : [];
+
+          const [orderSnaps, prodSnaps] = await Promise.all([
+            Promise.all(chunk.map((o) => trx.get(doc(db, 'orders', o.id)))),
+            Promise.all(uniqueProductIds.map((pid) => trx.get(doc(db, 'publicProducts', pid)))),
+          ]);
+
+          if (restoreStock) {
+            const restoreQtyMap = new Map<string, number>();
+            chunk.forEach((o, idx) => {
+              const snap = orderSnaps[idx];
+              if (!snap.exists()) return;
+              const data = snap.data() as Partial<OnlineOrder>;
+              if (data.stockDeducted === true) {
+                (o.items || []).forEach((it) => {
+                  if (!it.productId || !it.qty) return;
+                  restoreQtyMap.set(
+                    it.productId,
+                    (restoreQtyMap.get(it.productId) ?? 0) + it.qty
+                  );
+                });
+              }
+            });
+
+            prodSnaps.forEach((snap, idx) => {
+              const pid = uniqueProductIds[idx];
+              const deltaQty = restoreQtyMap.get(pid) ?? 0;
+              if (!snap.exists() || deltaQty <= 0) return;
+              const data = snap.data() as Omit<PublicProduct, 'id'>;
+              trx.update(doc(db, 'publicProducts', pid), {
+                stock: (data.stock || 0) + deltaQty,
+                sold: Math.max(0, (data.sold || 0) - deltaQty),
+                updatedAt: serverTimestamp(),
+              });
+              restoredProductOps += 1;
+            });
+          }
+
+          chunk.forEach((o) => {
+            trx.delete(doc(db, 'orders', o.id));
+            if (o.orderNumber) {
+              trx.delete(doc(db, 'publicOrderTracking', o.orderNumber));
+            }
+          });
+        });
+      }
+
+      showToast(
+        restoreStock && restoredProductOps > 0
+          ? `${orderList.length} pesanan online dihapus & stok produk yang sempat terpotong dikembalikan.`
+          : `${orderList.length} pesanan online berhasil dihapus.`
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, 'orders');
     }
   };
 
@@ -2210,8 +2416,10 @@ export default function App() {
                 orders={orders}
                 transactions={transactions}
                 txLimit={txLimit}
+                canDelete={isAdminKasir}
                 onLoadMoreTransactions={() => setTxLimit((prev) => prev + 100)}
                 onSyncTxToSheets={handleManualSyncTxToSheets}
+                onDeleteTransactions={handleDeleteTransactions}
                 onOpenReceipt={(r) => setActiveReceipt(r)}
                 onNavigateTab={(tab, sub) => {
                   setActiveTab(tab);
@@ -2281,9 +2489,11 @@ export default function App() {
               <OnlineOrdersView
                 orders={orders}
                 storeConfig={publicConfig}
+                canDelete={isAdminKasir}
                 onUpdateStatus={handleUpdateOrderStatus}
                 onUpdateShippingFee={handleUpdateOrderShippingFee}
                 onSyncToSheets={handleManualSyncOrderToSheets}
+                onDeleteOrders={handleDeleteOrders}
                 onOpenReceipt={(r) => setActiveReceipt(r)}
                 onOpenStorefront={() => switchMode('storefront')}
               />
@@ -2326,6 +2536,59 @@ export default function App() {
         bankAccountHolder={publicConfig.bankAccountHolder}
         onClose={() => setActiveReceipt(null)}
       />
+
+      {/* Pop-Up Pemberitahuan Kode Transaksi Sudah Tersedia di Google Sheets */}
+      {sheetDuplicateNotice && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4 print:hidden">
+          <div className="bg-white border border-[#EAE0D2] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center shrink-0">
+                  <FileSpreadsheet className="w-5 h-5 text-amber-700" />
+                </div>
+                <div>
+                  <p className="text-xs font-semibold text-amber-800">Pemberitahuan Google Sheets</p>
+                  <h3 className="font-semibold text-base text-[#231A16]">
+                    Kode Transaksi Sudah Tersedia
+                  </h3>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSheetDuplicateNotice(null)}
+                aria-label="Tutup pemberitahuan"
+                className="p-1.5 rounded-lg text-[#6B5B53] hover:bg-[#F7F1E7] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="bg-[#FDFBF7] border border-[#EAE0D2] rounded-xl p-3.5 space-y-1.5 text-xs text-[#4A3D36]">
+              <p>
+                Kode transaksi{' '}
+                <span className="font-mono font-bold text-[#231A16]">
+                  #{sheetDuplicateNotice.orderNumber}
+                </span>{' '}
+                ({sheetDuplicateNotice.source}) sudah terdaftar di sheet{' '}
+                <strong>Transaksi</strong> Google Sheets Anda.
+              </p>
+              <p className="text-[#6B5B53]">
+                Untuk mencegah baris ganda, sistem tidak menambahkan baris baru dan memperbarui nilai estimasi laba serta status pada baris yang sudah ada.
+              </p>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setSheetDuplicateNotice(null)}
+                className="px-4 py-2 rounded-xl bg-[#231A16] hover:bg-[#3A2C25] text-white text-xs font-semibold cursor-pointer"
+              >
+                Mengerti
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

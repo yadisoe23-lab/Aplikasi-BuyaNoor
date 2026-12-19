@@ -25,6 +25,10 @@ import {
   Printer,
   FileSpreadsheet,
   Loader2,
+  Eye,
+  EyeOff,
+  Trash2,
+  Calendar,
 } from 'lucide-react';
 import type {
   AdminTab,
@@ -49,8 +53,10 @@ interface DashboardViewProps {
   orders: OnlineOrder[];
   transactions: TransactionRecord[];
   txLimit?: number;
+  canDelete?: boolean;
   onLoadMoreTransactions?: () => void;
   onSyncTxToSheets?: (tx: TransactionRecord) => Promise<void>;
+  onDeleteTransactions?: (txList: TransactionRecord[], restoreStock: boolean) => Promise<void>;
   onOpenReceipt?: (receipt: ReceiptData) => void;
   onNavigateTab: (tab: AdminTab, subTab?: StockSubTab) => void;
   onOpenStorefront: () => void;
@@ -96,8 +102,10 @@ export function DashboardView({
   orders,
   transactions,
   txLimit = 100,
+  canDelete = false,
   onLoadMoreTransactions,
   onSyncTxToSheets,
+  onDeleteTransactions,
   onOpenReceipt,
   onNavigateTab,
   onOpenStorefront,
@@ -116,7 +124,40 @@ export function DashboardView({
   const [endYear, setEndYear] = useState<number>(currentYear);
   const [txSearch, setTxSearch] = useState('');
   const [txSourceFilter, setTxSourceFilter] = useState<'all' | 'pos' | 'online'>('all');
+  const [logTimeFilter, setLogTimeFilter] = useState<
+    'follow' | 'today' | '7d' | '30d' | 'all' | 'custom'
+  >('follow');
+  const [logStartDate, setLogStartDate] = useState('');
+  const [logEndDate, setLogEndDate] = useState('');
+  const [logPageLimit, setLogPageLimit] = useState<number | 'all'>(25);
+  const [showHistoryLog, setShowHistoryLog] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('buyanoor_hide_tx_log') !== '1';
+    } catch {
+      return true;
+    }
+  });
+  const [selectedTxIds, setSelectedTxIds] = useState<string[]>([]);
+  const [deleteModalState, setDeleteModalState] = useState<{
+    title: string;
+    subtitle: string;
+    items: TransactionRecord[];
+  } | null>(null);
+  const [restoreStockOnDelete, setRestoreStockOnDelete] = useState(true);
+  const [deletingTx, setDeletingTx] = useState(false);
   const [syncingTxId, setSyncingTxId] = useState<string | null>(null);
+
+  const toggleHistoryLog = () => {
+    setShowHistoryLog((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('buyanoor_hide_tx_log', next ? '0' : '1');
+      } catch {
+        // Abaikan error storage
+      }
+      return next;
+    });
+  };
 
   const availableYears = useMemo(() => {
     const set = new Set<number>([currentYear, currentYear - 1, currentYear - 2]);
@@ -810,7 +851,67 @@ export function DashboardView({
       {/* Riwayat Transaksi Lengkap (Cloud POS & Online) */}
       {(() => {
         const cleanQuery = txSearch.trim().toLowerCase();
-        const historyList = filteredTx.filter((tx) => {
+
+        const baseByTime = (() => {
+          if (logTimeFilter === 'follow') return filteredTx;
+          if (logTimeFilter === 'all') return transactions;
+
+          const now = new Date();
+          if (logTimeFilter === 'today') {
+            const start = new Date(now);
+            start.setHours(0, 0, 0, 0);
+            return transactions.filter((tx) => {
+              const d = toDateObj(tx.createdAt);
+              return d ? d >= start : false;
+            });
+          }
+          if (logTimeFilter === '7d') {
+            const start = new Date(now);
+            start.setDate(now.getDate() - 6);
+            start.setHours(0, 0, 0, 0);
+            return transactions.filter((tx) => {
+              const d = toDateObj(tx.createdAt);
+              return d ? d >= start : false;
+            });
+          }
+          if (logTimeFilter === '30d') {
+            const start = new Date(now);
+            start.setDate(now.getDate() - 29);
+            start.setHours(0, 0, 0, 0);
+            return transactions.filter((tx) => {
+              const d = toDateObj(tx.createdAt);
+              return d ? d >= start : false;
+            });
+          }
+
+          // custom date range
+          const startDateObj = logStartDate ? new Date(`${logStartDate}T00:00:00`) : null;
+          const endDateObj = logEndDate ? new Date(`${logEndDate}T23:59:59.999`) : null;
+          return transactions.filter((tx) => {
+            const d = toDateObj(tx.createdAt);
+            if (!d) return false;
+            if (startDateObj && d < startDateObj) return false;
+            if (endDateObj && d > endDateObj) return false;
+            return true;
+          });
+        })();
+
+        const logTimeSummaryLabel =
+          logTimeFilter === 'follow'
+            ? periodRangeLabel
+            : logTimeFilter === 'today'
+              ? 'Hari Ini'
+              : logTimeFilter === '7d'
+                ? '7 Hari Terakhir'
+                : logTimeFilter === '30d'
+                  ? '30 Hari Terakhir'
+                  : logTimeFilter === 'all'
+                    ? 'Semua Waktu'
+                    : logStartDate || logEndDate
+                      ? `${logStartDate || '...'} s.d. ${logEndDate || '...'}`
+                      : 'Rentang Tanggal Khusus';
+
+        const matchedHistoryList = baseByTime.filter((tx) => {
           if (txSourceFilter !== 'all' && tx.source !== txSourceFilter) return false;
           if (!cleanQuery) return true;
           const itemsStr = (tx.items || []).map((it) => it.name).join(' ').toLowerCase();
@@ -821,191 +922,501 @@ export function DashboardView({
           );
         });
 
+        const displayedHistoryList =
+          logPageLimit === 'all'
+            ? matchedHistoryList
+            : matchedHistoryList.slice(0, logPageLimit);
+
+        const displayedIdSet = new Set(displayedHistoryList.map((t) => t.id));
+        const selectedVisibleTxs = displayedHistoryList.filter((t) =>
+          selectedTxIds.includes(t.id)
+        );
+        const allVisibleSelected =
+          displayedHistoryList.length > 0 &&
+          selectedVisibleTxs.length === displayedHistoryList.length;
+
+        const toggleSelectAllVisible = () => {
+          if (allVisibleSelected) {
+            setSelectedTxIds((prev) => prev.filter((id) => !displayedIdSet.has(id)));
+          } else {
+            setSelectedTxIds((prev) =>
+              Array.from(new Set([...prev, ...displayedHistoryList.map((t) => t.id)]))
+            );
+          }
+        };
+
+        const toggleSelectOne = (id: string) => {
+          setSelectedTxIds((prev) =>
+            prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+          );
+        };
+
+        const openDeleteConfirm = (
+          title: string,
+          subtitle: string,
+          items: TransactionRecord[]
+        ) => {
+          if (items.length === 0) return;
+          setRestoreStockOnDelete(true);
+          setDeleteModalState({ title, subtitle, items });
+        };
+
+        const sourceLabel =
+          txSourceFilter === 'pos'
+            ? 'Kasir POS (Offline)'
+            : txSourceFilter === 'online'
+              ? 'Online'
+              : 'Semua';
+
         return (
           <div className="bg-white border border-[#EAE0D2] rounded-2xl p-5 space-y-4">
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               <div>
                 <h3 className="font-semibold text-base text-[#231A16]">
-                  Riwayat Transaksi Lengkap ({periodRangeLabel})
+                  Riwayat Transaksi Lengkap ({logTimeSummaryLabel})
                 </h3>
-                <p className="text-xs text-[#6B5B53]">
-                  Log seluruh penjualan lunas POS Kasir &amp; Online tersimpan di Cloud ({historyList.length} ditampilkan).
+                <p className="text-xs text-[#6B5B53] tabular-nums">
+                  {showHistoryLog
+                    ? `Menampilkan ${displayedHistoryList.length} dari ${matchedHistoryList.length} transaksi lunas (${sourceLabel}).`
+                    : `Log disembunyikan · ${matchedHistoryList.length} transaksi cocok pada filter (${sourceLabel}).`}
                 </p>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <div className="flex items-center gap-1 bg-[#FDFBF7] border border-[#EAE0D2] rounded-xl p-1">
-                  {[
-                    { id: 'all', label: 'Semua' },
-                    { id: 'pos', label: 'Kasir POS' },
-                    { id: 'online', label: 'Online' },
-                  ].map((src) => (
-                    <button
-                      key={src.id}
-                      type="button"
-                      onClick={() => setTxSourceFilter(src.id as 'all' | 'pos' | 'online')}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
-                        txSourceFilter === src.id
-                          ? 'bg-[#231A16] text-white'
-                          : 'text-[#6B5B53] hover:text-[#231A16]'
-                      }`}
-                    >
-                      {src.label}
-                    </button>
-                  ))}
-                </div>
+                {canDelete && showHistoryLog && onDeleteTransactions && selectedVisibleTxs.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openDeleteConfirm(
+                        `Hapus ${selectedVisibleTxs.length} Transaksi Terpilih?`,
+                        'Transaksi yang dipilih akan dihapus permanen dari log aplikasi dan perhitungan KPI.',
+                        selectedVisibleTxs
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Hapus Terpilih ({selectedVisibleTxs.length})
+                  </button>
+                )}
 
-                <div className="relative w-full sm:w-56">
-                  <Search className="w-3.5 h-3.5 text-[#8E7D74] absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={txSearch}
-                    onChange={(e) => setTxSearch(e.target.value)}
-                    placeholder="Cari no. order / pelanggan..."
-                    className="w-full rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] pl-8 pr-3 py-1.5 text-xs outline-none focus:border-[#C26D1F]"
-                  />
-                </div>
-              </div>
-            </div>
+                {canDelete && showHistoryLog && onDeleteTransactions && matchedHistoryList.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openDeleteConfirm(
+                        `Bersihkan ${matchedHistoryList.length} Transaksi (${sourceLabel})?`,
+                        `Seluruh ${matchedHistoryList.length} transaksi pada filter waktu "${logTimeSummaryLabel}" akan dihapus dari log aplikasi.`,
+                        matchedHistoryList
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-[#B91C1C] text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Bersihkan Simulasi ({matchedHistoryList.length})
+                  </button>
+                )}
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs text-left min-w-[740px]">
-                <thead className="text-[#6B5B53] border-b border-[#EAE0D2]">
-                  <tr>
-                    <th className="pb-2.5 font-medium">No. Order &amp; Waktu</th>
-                    <th className="pb-2.5 font-medium">Sumber</th>
-                    <th className="pb-2.5 font-medium">Pelanggan &amp; Menu</th>
-                    <th className="pb-2.5 font-medium">Metode</th>
-                    <th className="pb-2.5 font-medium text-right">Total</th>
-                    <th className="pb-2.5 font-medium text-right">Est. Laba</th>
-                    <th className="pb-2.5 font-medium text-right">Aksi</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#F3ECE1]">
-                  {historyList.length === 0 ? (
-                    <tr>
-                      <td colSpan={7} className="py-8 text-center text-[#6B5B53]">
-                        Tidak ada riwayat transaksi yang cocok pada periode ini.
-                      </td>
-                    </tr>
-                  ) : (
-                    historyList.map((tx) => {
-                      const profitVal = getTxProfit(tx);
-                      const matchedOrder =
-                        tx.source === 'online'
-                          ? orders.find((o) => o.orderNumber === tx.orderNumber)
-                          : undefined;
-                      const itemsSummary = (tx.items || [])
-                        .map((it) => `${it.name} (${it.qty}x)`)
-                        .join(', ');
-                      return (
-                        <tr key={tx.id} className="hover:bg-[#FDFBF7] transition-colors">
-                          <td className="py-3 pr-3 align-top">
-                            <p className="font-mono font-bold text-[#231A16]">#{tx.orderNumber}</p>
-                            <p className="text-[11px] text-[#6B5B53] tabular-nums">
-                              {formatDateTime(tx.createdAt)}
-                            </p>
-                          </td>
-                          <td className="py-3 pr-3 align-top whitespace-nowrap">
-                            <span
-                              className={`font-semibold ${
-                                tx.source === 'online' ? 'text-sky-800' : 'text-[#9C5312]'
-                              }`}
-                            >
-                              {tx.source === 'online' ? 'Online' : 'Kasir POS'}
-                            </span>
-                          </td>
-                          <td className="py-3 pr-3 align-top max-w-[240px]">
-                            <p className="font-semibold text-[#231A16] truncate">{tx.customerName}</p>
-                            <p className="text-[11px] text-[#6B5B53] line-clamp-2">{itemsSummary}</p>
-                          </td>
-                          <td className="py-3 pr-3 align-top uppercase font-medium text-[#4A3D36]">
-                            {tx.paymentMethod.replace('_', ' ')}
-                          </td>
-                          <td className="py-3 pr-3 align-top text-right tabular-nums font-bold text-[#231A16] whitespace-nowrap">
-                            {formatRp(tx.total)}
-                          </td>
-                          <td className="py-3 pr-3 align-top text-right tabular-nums font-semibold text-emerald-800 whitespace-nowrap">
-                            {formatRp(profitVal)}
-                            {tx.profitPending && (
-                              <span className="block text-[10px] font-normal text-amber-700">
-                                Sinkronisasi...
-                              </span>
-                            )}
-                          </td>
-                          <td className="py-3 align-top text-right whitespace-nowrap">
-                            <div className="inline-flex items-center gap-1.5">
-                              {onOpenReceipt && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    onOpenReceipt({
-                                      orderNumber: tx.orderNumber,
-                                      date: formatDateTime(tx.createdAt),
-                                      customerName: tx.customerName,
-                                      customerPhone: matchedOrder?.customerPhone,
-                                      items: tx.items || [],
-                                      subtotal: matchedOrder?.subtotal,
-                                      shippingFee: matchedOrder?.shippingFee,
-                                      total: tx.total,
-                                      paymentMethod: tx.paymentMethod,
-                                      statusLabel: 'LUNAS',
-                                      source: tx.source,
-                                    })
-                                  }
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#EAE0D2] bg-white hover:bg-[#F7F1E7] text-[11px] font-semibold text-[#231A16] cursor-pointer"
-                                >
-                                  <Printer className="w-3 h-3" />
-                                  Struk
-                                </button>
-                              )}
-                              {onSyncTxToSheets && (
-                                <button
-                                  type="button"
-                                  disabled={syncingTxId === tx.id}
-                                  onClick={async () => {
-                                    setSyncingTxId(tx.id);
-                                    try {
-                                      await onSyncTxToSheets(tx);
-                                    } finally {
-                                      setSyncingTxId(null);
-                                    }
-                                  }}
-                                  title="Kirim ulang transaksi ini ke Google Sheets"
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#EAE0D2] bg-white hover:bg-emerald-50 text-[11px] font-semibold text-emerald-800 cursor-pointer disabled:opacity-60"
-                                >
-                                  {syncingTxId === tx.id ? (
-                                    <Loader2 className="w-3 h-3 animate-spin" />
-                                  ) : (
-                                    <FileSpreadsheet className="w-3 h-3" />
-                                  )}
-                                  Sheets
-                                </button>
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
-
-            {onLoadMoreTransactions && transactions.length >= txLimit && (
-              <div className="pt-2 flex justify-center">
                 <button
                   type="button"
-                  onClick={onLoadMoreTransactions}
-                  className="px-4 py-2 rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] hover:bg-[#F7F1E7] text-xs font-semibold text-[#231A16] cursor-pointer"
+                  onClick={toggleHistoryLog}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] hover:bg-[#F7F1E7] text-[#231A16] text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  Muat Lebih Banyak (+100 Transaksi)
+                  {showHistoryLog ? (
+                    <>
+                      <EyeOff className="w-3.5 h-3.5 text-[#6B5B53]" />
+                      Sembunyikan Log
+                    </>
+                  ) : (
+                    <>
+                      <Eye className="w-3.5 h-3.5 text-[#C26D1F]" />
+                      Tampilkan Log ({matchedHistoryList.length})
+                    </>
+                  )}
                 </button>
               </div>
+            </div>
+
+            {showHistoryLog && (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center gap-1 bg-[#FDFBF7] border border-[#EAE0D2] rounded-xl p-1">
+                      {[
+                        { id: 'all', label: 'Semua' },
+                        { id: 'pos', label: 'Kasir POS' },
+                        { id: 'online', label: 'Online' },
+                      ].map((src) => (
+                        <button
+                          key={src.id}
+                          type="button"
+                          onClick={() => setTxSourceFilter(src.id as 'all' | 'pos' | 'online')}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
+                            txSourceFilter === src.id
+                              ? 'bg-[#231A16] text-white'
+                              : 'text-[#6B5B53] hover:text-[#231A16]'
+                          }`}
+                        >
+                          {src.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="inline-flex items-center gap-1.5 rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] px-2.5 py-1.5">
+                      <Calendar className="w-3.5 h-3.5 text-[#9C5312] shrink-0" />
+                      <select
+                        value={logTimeFilter}
+                        onChange={(e) =>
+                          setLogTimeFilter(
+                            e.target.value as 'follow' | 'today' | '7d' | '30d' | 'all' | 'custom'
+                          )
+                        }
+                        aria-label="Filter waktu log transaksi"
+                        className="bg-transparent text-xs font-semibold text-[#231A16] outline-none cursor-pointer"
+                      >
+                        <option value="follow">Ikuti Dashboard ({periodRangeLabel})</option>
+                        <option value="today">Hari Ini</option>
+                        <option value="7d">7 Hari Terakhir</option>
+                        <option value="30d">30 Hari Terakhir</option>
+                        <option value="all">Semua Waktu</option>
+                        <option value="custom">Rentang Tanggal</option>
+                      </select>
+                    </div>
+
+                    {logTimeFilter === 'custom' && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                        <input
+                          type="date"
+                          value={logStartDate}
+                          onChange={(e) => setLogStartDate(e.target.value)}
+                          aria-label="Dari tanggal"
+                          className="rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] px-2.5 py-1 text-xs text-[#231A16] outline-none focus:border-[#C26D1F]"
+                        />
+                        <span className="text-[#6B5B53]">s.d.</span>
+                        <input
+                          type="date"
+                          value={logEndDate}
+                          onChange={(e) => setLogEndDate(e.target.value)}
+                          aria-label="Sampai tanggal"
+                          className="rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] px-2.5 py-1 text-xs text-[#231A16] outline-none focus:border-[#C26D1F]"
+                        />
+                      </div>
+                    )}
+
+                    <div className="inline-flex items-center gap-1.5 rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] px-2.5 py-1.5">
+                      <span className="text-[11px] text-[#6B5B53]">Tampil:</span>
+                      <select
+                        value={logPageLimit === 'all' ? 'all' : String(logPageLimit)}
+                        onChange={(e) =>
+                          setLogPageLimit(
+                            e.target.value === 'all' ? 'all' : Number(e.target.value)
+                          )
+                        }
+                        aria-label="Jumlah transaksi yang ditampilkan"
+                        className="bg-transparent text-xs font-semibold text-[#231A16] outline-none cursor-pointer tabular-nums"
+                      >
+                        <option value="10">10 baris</option>
+                        <option value="25">25 baris</option>
+                        <option value="50">50 baris</option>
+                        <option value="100">100 baris</option>
+                        <option value="all">Semua ({matchedHistoryList.length})</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="relative w-full sm:w-56">
+                    <Search className="w-3.5 h-3.5 text-[#8E7D74] absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={txSearch}
+                      onChange={(e) => setTxSearch(e.target.value)}
+                      placeholder="Cari no. order / pelanggan..."
+                      className="w-full rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] pl-8 pr-3 py-1.5 text-xs outline-none focus:border-[#C26D1F]"
+                    />
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs text-left min-w-[780px]">
+                    <thead className="text-[#6B5B53] border-b border-[#EAE0D2]">
+                      <tr>
+                        {canDelete && onDeleteTransactions && (
+                          <th className="pb-2.5 pr-2 w-8">
+                            <input
+                              type="checkbox"
+                              checked={allVisibleSelected}
+                              onChange={toggleSelectAllVisible}
+                              aria-label="Pilih semua transaksi yang tampil"
+                              className="w-3.5 h-3.5 accent-[#C26D1F] rounded cursor-pointer"
+                            />
+                          </th>
+                        )}
+                        <th className="pb-2.5 font-medium">No. Order &amp; Waktu</th>
+                        <th className="pb-2.5 font-medium">Sumber</th>
+                        <th className="pb-2.5 font-medium">Pelanggan &amp; Menu</th>
+                        <th className="pb-2.5 font-medium">Metode</th>
+                        <th className="pb-2.5 font-medium text-right">Total</th>
+                        <th className="pb-2.5 font-medium text-right">Est. Laba</th>
+                        <th className="pb-2.5 font-medium text-right">Aksi</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F3ECE1]">
+                      {displayedHistoryList.length === 0 ? (
+                        <tr>
+                          <td
+                            colSpan={canDelete && onDeleteTransactions ? 8 : 7}
+                            className="py-8 text-center text-[#6B5B53]"
+                          >
+                            Tidak ada riwayat transaksi yang cocok pada filter waktu &amp; sumber ini.
+                          </td>
+                        </tr>
+                      ) : (
+                        displayedHistoryList.map((tx) => {
+                          const profitVal = getTxProfit(tx);
+                          const matchedOrder =
+                            tx.source === 'online'
+                              ? orders.find((o) => o.orderNumber === tx.orderNumber)
+                              : undefined;
+                          const itemsSummary = (tx.items || [])
+                            .map((it) => `${it.name} (${it.qty}x)`)
+                            .join(', ');
+                          const isChecked = selectedTxIds.includes(tx.id);
+                          return (
+                            <tr
+                              key={tx.id}
+                              className={`hover:bg-[#FDFBF7] transition-colors ${
+                                isChecked ? 'bg-amber-50/40' : ''
+                              }`}
+                            >
+                              {canDelete && onDeleteTransactions && (
+                                <td className="py-3 pr-2 align-top">
+                                  <input
+                                    type="checkbox"
+                                    checked={isChecked}
+                                    onChange={() => toggleSelectOne(tx.id)}
+                                    aria-label={`Pilih transaksi ${tx.orderNumber}`}
+                                    className="w-3.5 h-3.5 accent-[#C26D1F] rounded cursor-pointer mt-0.5"
+                                  />
+                                </td>
+                              )}
+                              <td className="py-3 pr-3 align-top">
+                                <p className="font-mono font-bold text-[#231A16]">#{tx.orderNumber}</p>
+                                <p className="text-[11px] text-[#6B5B53] tabular-nums">
+                                  {formatDateTime(tx.createdAt)}
+                                </p>
+                              </td>
+                              <td className="py-3 pr-3 align-top whitespace-nowrap">
+                                <span
+                                  className={`font-semibold ${
+                                    tx.source === 'online' ? 'text-sky-800' : 'text-[#9C5312]'
+                                  }`}
+                                >
+                                  {tx.source === 'online' ? 'Online' : 'Kasir POS'}
+                                </span>
+                              </td>
+                              <td className="py-3 pr-3 align-top max-w-[240px]">
+                                <p className="font-semibold text-[#231A16] truncate">{tx.customerName}</p>
+                                <p className="text-[11px] text-[#6B5B53] line-clamp-2">{itemsSummary}</p>
+                              </td>
+                              <td className="py-3 pr-3 align-top uppercase font-medium text-[#4A3D36]">
+                                {tx.paymentMethod.replace('_', ' ')}
+                              </td>
+                              <td className="py-3 pr-3 align-top text-right tabular-nums font-bold text-[#231A16] whitespace-nowrap">
+                                {formatRp(tx.total)}
+                              </td>
+                              <td className="py-3 pr-3 align-top text-right tabular-nums font-semibold text-emerald-800 whitespace-nowrap">
+                                {formatRp(profitVal)}
+                                {tx.profitPending && (
+                                  <span className="block text-[10px] font-normal text-amber-700">
+                                    Sinkronisasi...
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-3 align-top text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1.5">
+                                  {onOpenReceipt && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onOpenReceipt({
+                                          orderNumber: tx.orderNumber,
+                                          date: formatDateTime(tx.createdAt),
+                                          customerName: tx.customerName,
+                                          customerPhone: matchedOrder?.customerPhone,
+                                          items: tx.items || [],
+                                          subtotal: matchedOrder?.subtotal,
+                                          shippingFee: matchedOrder?.shippingFee,
+                                          total: tx.total,
+                                          paymentMethod: tx.paymentMethod,
+                                          statusLabel: 'LUNAS',
+                                          source: tx.source,
+                                        })
+                                      }
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#EAE0D2] bg-white hover:bg-[#F7F1E7] text-[11px] font-semibold text-[#231A16] cursor-pointer"
+                                    >
+                                      <Printer className="w-3 h-3" />
+                                      Struk
+                                    </button>
+                                  )}
+                                  {onSyncTxToSheets && (
+                                    <button
+                                      type="button"
+                                      disabled={syncingTxId === tx.id}
+                                      onClick={async () => {
+                                        setSyncingTxId(tx.id);
+                                        try {
+                                          await onSyncTxToSheets(tx);
+                                        } finally {
+                                          setSyncingTxId(null);
+                                        }
+                                      }}
+                                      title="Kirim ulang transaksi ini ke Google Sheets"
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#EAE0D2] bg-white hover:bg-emerald-50 text-[11px] font-semibold text-emerald-800 cursor-pointer disabled:opacity-60"
+                                    >
+                                      {syncingTxId === tx.id ? (
+                                        <Loader2 className="w-3 h-3 animate-spin" />
+                                      ) : (
+                                        <FileSpreadsheet className="w-3 h-3" />
+                                      )}
+                                      Sheets
+                                    </button>
+                                  )}
+                                  {canDelete && onDeleteTransactions && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        openDeleteConfirm(
+                                          `Hapus Transaksi #${tx.orderNumber}?`,
+                                          `Pelanggan: ${tx.customerName} (${tx.source === 'online' ? 'Online' : 'Kasir POS'} · ${formatRp(tx.total)})`,
+                                          [tx]
+                                        )
+                                      }
+                                      title="Hapus transaksi simulasi ini"
+                                      className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-[11px] font-semibold text-[#B91C1C] cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                      Hapus
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {(matchedHistoryList.length > displayedHistoryList.length ||
+                  (onLoadMoreTransactions && transactions.length >= txLimit)) && (
+                  <div className="pt-2 flex flex-wrap items-center justify-center gap-2">
+                    {matchedHistoryList.length > displayedHistoryList.length && (
+                      <button
+                        type="button"
+                        onClick={() => setLogPageLimit('all')}
+                        className="px-4 py-2 rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] hover:bg-[#F7F1E7] text-xs font-semibold text-[#231A16] cursor-pointer"
+                      >
+                        Tampilkan Semua di Filter ({matchedHistoryList.length} Transaksi)
+                      </button>
+                    )}
+                    {onLoadMoreTransactions && transactions.length >= txLimit && (
+                      <button
+                        type="button"
+                        onClick={onLoadMoreTransactions}
+                        className="px-4 py-2 rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] hover:bg-[#F7F1E7] text-xs font-semibold text-[#231A16] cursor-pointer"
+                      >
+                        Muat Lebih Banyak dari Cloud (+100 Transaksi)
+                      </button>
+                    )}
+                  </div>
+                )}
+              </>
             )}
           </div>
         );
       })()}
+
+      {/* Modal Konfirmasi Hapus Transaksi Simulasi (POS Offline & Online) */}
+      {deleteModalState && onDeleteTransactions && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+          <div className="bg-white border border-[#EAE0D2] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-200 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5 text-[#B91C1C]" />
+              </div>
+              <div>
+                <h3 className="font-semibold text-base text-[#231A16]">{deleteModalState.title}</h3>
+                <p className="text-xs text-[#6B5B53] mt-0.5">{deleteModalState.subtitle}</p>
+              </div>
+            </div>
+
+            {(() => {
+              const posCount = deleteModalState.items.filter((t) => t.source === 'pos').length;
+              const onlineCount = deleteModalState.items.filter((t) => t.source === 'online').length;
+              const sumTotal = deleteModalState.items.reduce((s, t) => s + (t.total || 0), 0);
+              return (
+                <div className="bg-[#FDFBF7] border border-[#EAE0D2] rounded-xl p-3.5 text-xs space-y-1.5 text-[#4A3D36]">
+                  <p className="font-semibold text-[#231A16] tabular-nums">
+                    Ringkasan: {deleteModalState.items.length} transaksi ({posCount} Kasir POS, {onlineCount} Online) · Total {formatRp(sumTotal)}
+                  </p>
+                  <p className="text-[#6B5B53]">
+                    Penghapusan di aplikasi tidak mengubah atau menghapus baris yang sudah tersimpan di Google Sheets.
+                  </p>
+                </div>
+              );
+            })()}
+
+            <label className="flex items-start gap-2.5 bg-[#FDFBF7] border border-[#EAE0D2] rounded-xl p-3 text-xs text-[#231A16] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={restoreStockOnDelete}
+                onChange={(e) => setRestoreStockOnDelete(e.target.checked)}
+                className="w-4 h-4 accent-[#C26D1F] rounded mt-0.5 shrink-0 cursor-pointer"
+              />
+              <span>
+                <strong className="block font-semibold">
+                  Kembalikan stok produk &amp; kurangi hitungan terjual otomatis
+                </strong>
+                <span className="text-[#6B5B53]">
+                  Berlaku untuk transaksi POS offline maupun pesanan online yang stoknya masih terpotong (aman dari pengembalian ganda).
+                </span>
+              </span>
+            </label>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={deletingTx}
+                onClick={() => setDeleteModalState(null)}
+                className="px-4 py-2 rounded-xl border border-[#EAE0D2] bg-white hover:bg-[#F7F1E7] text-xs font-semibold text-[#231A16] cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={deletingTx}
+                onClick={async () => {
+                  setDeletingTx(true);
+                  try {
+                    const targetItems = deleteModalState.items;
+                    await onDeleteTransactions(targetItems, restoreStockOnDelete);
+                    const deletedSet = new Set(targetItems.map((i) => i.id));
+                    setSelectedTxIds((prev) => prev.filter((id) => !deletedSet.has(id)));
+                    setDeleteModalState(null);
+                  } finally {
+                    setDeletingTx(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#B91C1C] hover:bg-[#991B1B] disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
+              >
+                {deletingTx && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Ya, Hapus ({deleteModalState.items.length})
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

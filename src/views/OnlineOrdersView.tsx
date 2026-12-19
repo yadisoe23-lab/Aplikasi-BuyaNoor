@@ -13,6 +13,7 @@ import {
   X,
   FileSpreadsheet,
   Loader2,
+  Trash2,
 } from 'lucide-react';
 import {
   DEFAULT_STORE_ADDRESS,
@@ -27,9 +28,11 @@ import { buildGoogleMapsPinUrl } from '../lib/shipping';
 interface OnlineOrdersViewProps {
   orders: OnlineOrder[];
   storeConfig: PublicStoreConfig;
+  canDelete?: boolean;
   onUpdateStatus: (order: OnlineOrder, nextStatus: OrderStatus) => Promise<void>;
   onUpdateShippingFee: (order: OnlineOrder, realShippingFee: number) => Promise<void>;
   onSyncToSheets?: (order: OnlineOrder) => Promise<void>;
+  onDeleteOrders?: (orderList: OnlineOrder[], restoreStock: boolean) => Promise<void>;
   onOpenReceipt: (receipt: ReceiptData) => void;
   onOpenStorefront: () => void;
 }
@@ -53,9 +56,11 @@ const WA_STAGE_LABEL: Record<OrderStatus, string> = {
 export function OnlineOrdersView({
   orders,
   storeConfig,
+  canDelete = false,
   onUpdateStatus,
   onUpdateShippingFee,
   onSyncToSheets,
+  onDeleteOrders,
   onOpenReceipt,
   onOpenStorefront,
 }: OnlineOrdersViewProps) {
@@ -64,10 +69,48 @@ export function OnlineOrdersView({
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [editingShippingId, setEditingShippingId] = useState<string | null>(null);
   const [shippingInput, setShippingInput] = useState<number>(0);
+  const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
+  const [deleteModal, setDeleteModal] = useState<{
+    title: string;
+    subtitle: string;
+    items: OnlineOrder[];
+  } | null>(null);
+  const [restoreStockOnDelete, setRestoreStockOnDelete] = useState(true);
+  const [deletingOrders, setDeletingOrders] = useState(false);
 
   const storeAddress = (storeConfig.storeAddressLabel || '').trim() || DEFAULT_STORE_ADDRESS;
 
   const filtered = orders.filter((o) => filter === 'all' || o.status === filter);
+  const filteredIdSet = new Set(filtered.map((o) => o.id));
+  const selectedFilteredOrders = filtered.filter((o) => selectedOrderIds.includes(o.id));
+  const allFilteredSelected =
+    filtered.length > 0 && selectedFilteredOrders.length === filtered.length;
+
+  const toggleSelectOrder = (id: string) => {
+    setSelectedOrderIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const toggleSelectAllFiltered = () => {
+    if (allFilteredSelected) {
+      setSelectedOrderIds((prev) => prev.filter((id) => !filteredIdSet.has(id)));
+    } else {
+      setSelectedOrderIds((prev) =>
+        Array.from(new Set([...prev, ...filtered.map((o) => o.id)]))
+      );
+    }
+  };
+
+  const openDeleteOrdersConfirm = (
+    title: string,
+    subtitle: string,
+    items: OnlineOrder[]
+  ) => {
+    if (items.length === 0) return;
+    setRestoreStockOnDelete(true);
+    setDeleteModal({ title, subtitle, items });
+  };
   const countBy = (st: OrderStatus) => orders.filter((o) => o.status === st).length;
 
   const changeStatus = async (order: OnlineOrder, next: OrderStatus) => {
@@ -117,28 +160,76 @@ export function OnlineOrdersView({
       </div>
 
       {/* Filter status */}
-      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
-        {[
-          { id: 'all', label: `Semua (${orders.length})` },
-          { id: 'pending', label: `Baru (${countBy('pending')})` },
-          { id: 'processing', label: `Diproses (${countBy('processing')})` },
-          { id: 'ready', label: `Siap (${countBy('ready')})` },
-          { id: 'completed', label: `Selesai (${countBy('completed')})` },
-          { id: 'cancelled', label: `Batal (${countBy('cancelled')})` },
-        ].map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            onClick={() => setFilter(tab.id as 'all' | OrderStatus)}
-            className={`px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors tabular-nums ${
-              filter === tab.id
-                ? 'bg-[#231A16] text-white'
-                : 'bg-white border border-[#EAE0D2] text-[#6B5B53] hover:text-[#231A16]'
-            }`}
-          >
-            {tab.label}
-          </button>
-        ))}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+          {[
+            { id: 'all', label: `Semua (${orders.length})` },
+            { id: 'pending', label: `Baru (${countBy('pending')})` },
+            { id: 'processing', label: `Diproses (${countBy('processing')})` },
+            { id: 'ready', label: `Siap (${countBy('ready')})` },
+            { id: 'completed', label: `Selesai (${countBy('completed')})` },
+            { id: 'cancelled', label: `Batal (${countBy('cancelled')})` },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setFilter(tab.id as 'all' | OrderStatus)}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors tabular-nums ${
+                filter === tab.id
+                  ? 'bg-[#231A16] text-white'
+                  : 'bg-white border border-[#EAE0D2] text-[#6B5B53] hover:text-[#231A16]'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {canDelete && onDeleteOrders && filtered.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#EAE0D2] bg-white text-xs font-semibold text-[#231A16] cursor-pointer whitespace-nowrap shrink-0">
+              <input
+                type="checkbox"
+                checked={allFilteredSelected}
+                onChange={toggleSelectAllFiltered}
+                className="w-3.5 h-3.5 accent-[#C26D1F] rounded cursor-pointer"
+              />
+              Pilih Semua ({filtered.length})
+            </label>
+
+            {selectedFilteredOrders.length > 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  openDeleteOrdersConfirm(
+                    `Hapus ${selectedFilteredOrders.length} Pesanan Terpilih?`,
+                    'Pesanan dan data pelacakan pembelinya akan dihapus permanen dari aplikasi.',
+                    selectedFilteredOrders
+                  )
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Hapus Terpilih ({selectedFilteredOrders.length})
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() =>
+                openDeleteOrdersConfirm(
+                  `Bersihkan ${filtered.length} Pesanan di Kategori Ini?`,
+                  'Semua pesanan pada filter aktif beserta tautan lacaknya akan dihapus dari aplikasi.',
+                  filtered
+                )
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-[#B91C1C] text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Bersihkan Simulasi ({filtered.length})
+            </button>
+          </div>
+        )}
       </div>
 
       {filtered.length === 0 ? (
@@ -267,14 +358,27 @@ export function OnlineOrdersView({
             const waStageLabel = WA_STAGE_LABEL[order.status];
             const isBusy = busyId === order.id;
 
+            const isSelected = selectedOrderIds.includes(order.id);
+
             return (
               <div
                 key={order.id}
-                className="bg-white border border-[#EAE0D2] rounded-2xl p-5 space-y-4"
+                className={`bg-white border rounded-2xl p-5 space-y-4 transition-colors ${
+                  isSelected ? 'border-[#C26D1F] bg-amber-50/20' : 'border-[#EAE0D2]'
+                }`}
               >
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b border-[#F3ECE1] pb-3.5">
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2 text-xs">
+                      {canDelete && onDeleteOrders && (
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => toggleSelectOrder(order.id)}
+                          aria-label={`Pilih pesanan ${order.orderNumber}`}
+                          className="w-3.5 h-3.5 accent-[#C26D1F] rounded cursor-pointer"
+                        />
+                      )}
                       <span className="font-mono font-bold text-[#231A16]">
                         #{order.orderNumber}
                       </span>
@@ -530,11 +634,108 @@ export function OnlineOrdersView({
                       <Printer className="w-3.5 h-3.5" />
                       Struk
                     </button>
+                    {canDelete && onDeleteOrders && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() =>
+                          openDeleteOrdersConfirm(
+                            `Hapus Pesanan #${order.orderNumber}?`,
+                            `Pelanggan: ${order.customerName} · ${formatRp(order.total)}`,
+                            [order]
+                          )
+                        }
+                        title="Hapus pesanan simulasi ini"
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-white hover:bg-rose-50 text-[#B91C1C] text-xs font-semibold cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Hapus
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Modal Konfirmasi Hapus Pesanan Online Simulasi */}
+      {deleteModal && onDeleteOrders && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+          <div className="bg-white border border-[#EAE0D2] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-200 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5 text-[#B91C1C]" />
+              </div>
+              <div>
+                <h3 className="font-semibold text-base text-[#231A16]">{deleteModal.title}</h3>
+                <p className="text-xs text-[#6B5B53] mt-0.5">{deleteModal.subtitle}</p>
+              </div>
+            </div>
+
+            {(() => {
+              const deductedCount = deleteModal.items.filter((o) => o.stockDeducted).length;
+              return (
+                <div className="bg-[#FDFBF7] border border-[#EAE0D2] rounded-xl p-3.5 text-xs space-y-1.5 text-[#4A3D36]">
+                  <p className="font-semibold text-[#231A16] tabular-nums">
+                    Total dihapus: {deleteModal.items.length} pesanan ({deductedCount} pesanan memiliki stok terpotong)
+                  </p>
+                  <p className="text-[#6B5B53]">
+                    Penghapusan juga membersihkan tautan lacak pembeli dan tidak mengubah baris yang sudah ada di Google Sheets.
+                  </p>
+                </div>
+              );
+            })()}
+
+            <label className="flex items-start gap-2.5 bg-[#FDFBF7] border border-[#EAE0D2] rounded-xl p-3 text-xs text-[#231A16] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={restoreStockOnDelete}
+                onChange={(e) => setRestoreStockOnDelete(e.target.checked)}
+                className="w-4 h-4 accent-[#C26D1F] rounded mt-0.5 shrink-0 cursor-pointer"
+              />
+              <span>
+                <strong className="block font-semibold">
+                  Kembalikan stok produk yang sempat terpotong
+                </strong>
+                <span className="text-[#6B5B53]">
+                  Hanya memulihkan pesanan yang status stoknya masih terpotong agar tidak terjadi pengembalian ganda.
+                </span>
+              </span>
+            </label>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={deletingOrders}
+                onClick={() => setDeleteModal(null)}
+                className="px-4 py-2 rounded-xl border border-[#EAE0D2] bg-white hover:bg-[#F7F1E7] text-xs font-semibold text-[#231A16] cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={deletingOrders}
+                onClick={async () => {
+                  setDeletingOrders(true);
+                  try {
+                    const targets = deleteModal.items;
+                    await onDeleteOrders(targets, restoreStockOnDelete);
+                    const removedSet = new Set(targets.map((o) => o.id));
+                    setSelectedOrderIds((prev) => prev.filter((id) => !removedSet.has(id)));
+                    setDeleteModal(null);
+                  } finally {
+                    setDeletingOrders(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#B91C1C] hover:bg-[#991B1B] disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
+              >
+                {deletingOrders && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Ya, Hapus ({deleteModal.items.length})
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
