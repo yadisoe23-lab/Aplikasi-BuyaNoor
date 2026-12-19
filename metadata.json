@@ -1,0 +1,6 @@
+{
+  "name": "ManisKala.id — UMKM Suite",
+  "description": "Suite manajemen UMKM cookies dan puding dengan Dashboard KPI, Kalkulator HPP, Inventaris Produk & BMHP, POS QRIS, Katalog Online Publik, Notifikasi Real-Time, dan AI Copywriting.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,333 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'yadisoe23@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidTimestamp(val) {
+      return val is timestamp;
+    }
+
+    // Validation blueprints
+    function isValidPublicProduct(data) {
+      return data.keys().hasAll([
+        'name', 'category', 'price', 'stock', 'sold',
+        'lowStockThreshold', 'isPublished', 'description', 'imageUrl', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'name', 'category', 'price', 'stock', 'sold',
+        'lowStockThreshold', 'isPublished', 'description', 'imageUrl', 'updatedAt'
+      ])
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+      && data.category in ['Cookies', 'Puding', 'Hampers']
+      && data.price is number && data.price >= 0 && data.price <= 100000000
+      && data.stock is number && data.stock >= 0 && data.stock <= 1000000
+      && data.sold is number && data.sold >= 0 && data.sold <= 10000000
+      && data.lowStockThreshold is number && data.lowStockThreshold >= 0 && data.lowStockThreshold <= 100000
+      && data.isPublished is bool
+      && data.description is string && data.description.size() <= 500
+      && data.imageUrl is string && data.imageUrl.size() <= 500
+      && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidProductCost(data) {
+      return data.keys().hasAll(['productId', 'hpp', 'targetMargin', 'lastBatchYield', 'updatedAt'])
+      && data.keys().hasOnly(['productId', 'hpp', 'targetMargin', 'lastBatchYield', 'updatedAt'])
+      && data.productId is string && isValidId(data.productId)
+      && data.hpp is number && data.hpp >= 0 && data.hpp <= 100000000
+      && data.targetMargin is number && data.targetMargin >= 0 && data.targetMargin <= 1000
+      && data.lastBatchYield is number && data.lastBatchYield >= 1 && data.lastBatchYield <= 100000
+      && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidBmhpItem(data) {
+      return data.keys().hasAll(['name', 'type', 'unit', 'stock', 'minStock', 'unitCost', 'supplier', 'updatedAt'])
+      && data.keys().hasOnly(['name', 'type', 'unit', 'stock', 'minStock', 'unitCost', 'supplier', 'updatedAt'])
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+      && data.type in ['bahan', 'kemasan']
+      && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 24
+      && data.stock is number && data.stock >= 0 && data.stock <= 10000000
+      && data.minStock is number && data.minStock >= 0 && data.minStock <= 1000000
+      && data.unitCost is number && data.unitCost >= 0 && data.unitCost <= 100000000
+      && data.supplier is string && data.supplier.size() <= 120
+      && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidBmhpMovement(data) {
+      return data.keys().hasAll(['bmhpId', 'bmhpName', 'delta', 'unit', 'reason', 'note', 'createdAt'])
+      && data.keys().hasOnly(['bmhpId', 'bmhpName', 'delta', 'unit', 'reason', 'note', 'createdAt'])
+      && data.bmhpId is string && isValidId(data.bmhpId)
+      && data.bmhpName is string && data.bmhpName.size() >= 1 && data.bmhpName.size() <= 120
+      && data.delta is number && data.delta >= -10000000 && data.delta <= 10000000
+      && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 24
+      && data.reason in ['restock', 'produksi', 'koreksi']
+      && data.note is string && data.note.size() <= 240
+      && isValidTimestamp(data.createdAt);
+    }
+
+    function isValidHppDraft(data) {
+      return data.keys().hasAll([
+        'name', 'category', 'yieldQty', 'marginPercent', 'prodMinutes',
+        'isTimerMode', 'ingredients', 'packing', 'production', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'name', 'category', 'yieldQty', 'marginPercent', 'prodMinutes',
+        'isTimerMode', 'ingredients', 'packing', 'production', 'updatedAt'
+      ])
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+      && data.category in ['Cookies', 'Puding', 'Hampers']
+      && data.yieldQty is number && data.yieldQty >= 1 && data.yieldQty <= 100000
+      && data.marginPercent is number && data.marginPercent >= 0 && data.marginPercent <= 1000
+      && data.prodMinutes is number && data.prodMinutes >= 0 && data.prodMinutes <= 10000
+      && data.isTimerMode is bool
+      && data.ingredients is list && data.ingredients.size() <= 60
+      && (data.ingredients.size() == 0 || data.ingredients[0] is map)
+      && data.packing is list && data.packing.size() <= 40
+      && (data.packing.size() == 0 || data.packing[0] is map)
+      && data.production is list && data.production.size() <= 40
+      && (data.production.size() == 0 || data.production[0] is map)
+      && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidOnlineOrder(data) {
+      return data.keys().hasAll([
+        'orderNumber', 'customerName', 'customerPhone', 'deliveryType',
+        'address', 'note', 'items', 'total', 'paymentMethod',
+        'status', 'stockDeducted', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'orderNumber', 'customerName', 'customerPhone', 'deliveryType',
+        'address', 'note', 'items', 'total', 'paymentMethod',
+        'status', 'stockDeducted', 'createdAt', 'updatedAt'
+      ])
+      && data.orderNumber is string && data.orderNumber.size() >= 3 && data.orderNumber.size() <= 40
+      && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100
+      && data.customerPhone is string && data.customerPhone.size() >= 6 && data.customerPhone.size() <= 30
+      && data.deliveryType in ['pickup', 'delivery']
+      && data.address is string && data.address.size() <= 300
+      && data.note is string && data.note.size() <= 300
+      && data.items is list && data.items.size() >= 1 && data.items.size() <= 25
+      && data.items[0] is map
+      && data.total is number && data.total > 0 && data.total <= 100000000
+      && data.paymentMethod in ['qris', 'transfer', 'cod']
+      && data.status in ['pending', 'processing', 'ready', 'completed', 'cancelled']
+      && data.stockDeducted is bool
+      && isValidTimestamp(data.createdAt)
+      && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidTransaction(data) {
+      return data.keys().hasAll([
+        'orderNumber', 'source', 'customerName', 'items', 'total',
+        'estimatedProfit', 'paymentMethod', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'orderNumber', 'source', 'customerName', 'items', 'total',
+        'estimatedProfit', 'paymentMethod', 'createdAt'
+      ])
+      && data.orderNumber is string && data.orderNumber.size() >= 3 && data.orderNumber.size() <= 40
+      && data.source in ['pos', 'online']
+      && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100
+      && data.items is list && data.items.size() >= 1 && data.items.size() <= 40
+      && data.items[0] is map
+      && data.total is number && data.total >= 0 && data.total <= 100000000
+      && data.estimatedProfit is number && data.estimatedProfit >= -100000000 && data.estimatedProfit <= 100000000
+      && data.paymentMethod in ['qris', 'tunai', 'transfer', 'cod']
+      && isValidTimestamp(data.createdAt);
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll([
+        'type', 'title', 'message', 'targetTab', 'targetId', 'isRead', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'type', 'title', 'message', 'targetTab', 'targetId', 'isRead', 'createdAt'
+      ])
+      && data.type in ['online_order', 'product_low', 'product_out', 'bmhp_low', 'bmhp_out']
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+      && data.message is string && data.message.size() >= 1 && data.message.size() <= 300
+      && data.targetTab in ['orders', 'stock-products', 'stock-bmhp', 'dashboard']
+      && data.targetId is string && isValidId(data.targetId)
+      && data.isRead is bool
+      && isValidTimestamp(data.createdAt);
+    }
+
+    function isValidPublicStoreConfig(data) {
+      return data.keys().hasAll([
+        'storeName', 'whatsappNumber', 'instagramHandle',
+        'promoText', 'deliveryNote', 'isStoreOpen', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'storeName', 'whatsappNumber', 'instagramHandle',
+        'promoText', 'deliveryNote', 'isStoreOpen', 'updatedAt'
+      ])
+      && data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 80
+      && data.whatsappNumber is string && data.whatsappNumber.size() >= 6 && data.whatsappNumber.size() <= 25
+      && data.instagramHandle is string && data.instagramHandle.size() <= 60
+      && data.promoText is string && data.promoText.size() <= 160
+      && data.deliveryNote is string && data.deliveryNote.size() <= 240
+      && data.isStoreOpen is bool
+      && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPrivateSettings(data) {
+      return data.keys().hasAll(['defaultLowStock', 'soundEnabled', 'seededDemo', 'updatedAt'])
+      && data.keys().hasOnly(['defaultLowStock', 'soundEnabled', 'seededDemo', 'updatedAt'])
+      && data.defaultLowStock is number && data.defaultLowStock >= 0 && data.defaultLowStock <= 10000
+      && data.soundEnabled is bool
+      && data.seededDemo is bool
+      && isValidTimestamp(data.updatedAt);
+    }
+
+    // Admins registry (read own doc or owner; writes blocked from client)
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isVerifiedUser() && (request.auth.uid == uid || isOwner());
+      allow list: if isOwner();
+      allow create, update, delete: if false;
+    }
+
+    // Public products: public can only read published products; owner manages all
+    match /publicProducts/{productId} {
+      allow get: if isValidId(productId) && (existing().isPublished == true || isOwner());
+      allow list: if existing().isPublished == true || isOwner();
+      allow create: if isValidId(productId) && isOwner() && isValidPublicProduct(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isValidId(productId) && isOwner() && isValidPublicProduct(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isValidId(productId) && isOwner();
+    }
+
+    // Private product costs (HPP & margins) — strictly owner only
+    match /productCosts/{productId} {
+      allow get: if isValidId(productId) && isOwner();
+      allow list: if isOwner();
+      allow create: if isValidId(productId) && isOwner() && isValidProductCost(incoming()) && incoming().productId == productId && incoming().updatedAt == request.time;
+      allow update: if isValidId(productId) && isOwner() && isValidProductCost(incoming()) && incoming().productId == existing().productId && incoming().updatedAt == request.time;
+      allow delete: if isValidId(productId) && isOwner();
+    }
+
+    // BMHP raw materials & packaging — strictly owner only
+    match /bmhpItems/{bmhpId} {
+      allow get: if isValidId(bmhpId) && isOwner();
+      allow list: if isOwner();
+      allow create: if isValidId(bmhpId) && isOwner() && isValidBmhpItem(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isValidId(bmhpId) && isOwner() && isValidBmhpItem(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isValidId(bmhpId) && isOwner();
+    }
+
+    // BMHP movement logs (append-only) — strictly owner only
+    match /bmhpMovements/{movementId} {
+      allow get: if isValidId(movementId) && isOwner();
+      allow list: if isOwner();
+      allow create: if isValidId(movementId) && isOwner() && isValidBmhpMovement(incoming()) && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(movementId) && isOwner();
+    }
+
+    // HPP calculator drafts — strictly owner only
+    match /hppDrafts/{draftId} {
+      allow get: if isValidId(draftId) && isOwner();
+      allow list: if isOwner();
+      allow create: if isValidId(draftId) && isOwner() && isValidHppDraft(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isValidId(draftId) && isOwner() && isValidHppDraft(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isValidId(draftId) && isOwner();
+    }
+
+    // Online orders: public can ONLY create pending order with server timestamps; only owner reads/updates/deletes (PII isolation)
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && isOwner();
+      allow list: if isOwner();
+      allow create: if isValidId(orderId)
+        && isValidOnlineOrder(incoming())
+        && incoming().status == 'pending'
+        && incoming().stockDeducted == false
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(orderId)
+        && isOwner()
+        && isValidOnlineOrder(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().orderNumber == existing().orderNumber
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'stockDeducted', 'updatedAt']);
+      allow delete: if isValidId(orderId) && isOwner();
+    }
+
+    // Transactions — strictly owner only
+    match /transactions/{txId} {
+      allow get: if isValidId(txId) && isOwner();
+      allow list: if isOwner();
+      allow create: if isValidId(txId) && isOwner() && isValidTransaction(incoming()) && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(txId) && isOwner();
+    }
+
+    // Notifications: owner reads/updates/deletes; public can ONLY create an online_order alert atomically alongside a real order doc
+    match /notifications/{notifId} {
+      allow get: if isValidId(notifId) && isOwner();
+      allow list: if isOwner();
+      allow create: if isValidId(notifId) && isValidNotification(incoming()) && incoming().createdAt == request.time && (
+        isOwner() ||
+        (
+          incoming().type == 'online_order' &&
+          incoming().targetTab == 'orders' &&
+          incoming().isRead == false &&
+          existsAfter(/databases/$(database)/documents/orders/$(incoming().targetId))
+        )
+      );
+      allow update: if isValidId(notifId)
+        && isOwner()
+        && isValidNotification(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['isRead']);
+      allow delete: if isValidId(notifId) && isOwner();
+    }
+
+    // Public store config
+    match /publicStoreConfig/{configId} {
+      allow get: if isValidId(configId) && configId == 'default';
+      allow list: if isOwner();
+      allow create: if isValidId(configId) && configId == 'default' && isOwner() && isValidPublicStoreConfig(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isValidId(configId) && configId == 'default' && isOwner() && isValidPublicStoreConfig(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Private owner settings
+    match /privateSettings/{settingId} {
+      allow get: if isValidId(settingId) && isOwner();
+      allow list: if isOwner();
+      allow create: if isValidId(settingId) && isOwner() && isValidPrivateSettings(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isValidId(settingId) && isOwner() && isValidPrivateSettings(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+  }
+}

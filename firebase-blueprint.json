@@ -1,0 +1,209 @@
+{
+  "entities": {
+    "PublicProduct": {
+      "title": "PublicProduct",
+      "description": "Produk jadi yang dapat dilihat pelanggan pada Katalog Online Publik (tanpa modal HPP/margin privat).",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "enum": ["Cookies", "Puding", "Hampers"] },
+        "price": { "type": "number" },
+        "stock": { "type": "number" },
+        "sold": { "type": "number" },
+        "lowStockThreshold": { "type": "number" },
+        "isPublished": { "type": "boolean" },
+        "description": { "type": "string", "maxLength": 500 },
+        "imageUrl": { "type": "string", "maxLength": 500 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "category", "price", "stock", "sold", "lowStockThreshold", "isPublished", "description", "imageUrl", "updatedAt"]
+    },
+    "ProductCost": {
+      "title": "ProductCost",
+      "description": "Data privat pemilik berisi modal HPP, target margin, dan hasil batch terakhir.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "hpp": { "type": "number" },
+        "targetMargin": { "type": "number" },
+        "lastBatchYield": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "hpp", "targetMargin", "lastBatchYield", "updatedAt"]
+    },
+    "BmhpItem": {
+      "title": "BmhpItem",
+      "description": "Stok BMHP (Bahan Baku & Kemasan Habis Pakai) milik pemilik toko.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "type": { "type": "string", "enum": ["bahan", "kemasan"] },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "stock": { "type": "number" },
+        "minStock": { "type": "number" },
+        "unitCost": { "type": "number" },
+        "supplier": { "type": "string", "maxLength": 120 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "type", "unit", "stock", "minStock", "unitCost", "supplier", "updatedAt"]
+    },
+    "BmhpMovement": {
+      "title": "BmhpMovement",
+      "description": "Riwayat pergerakan restock, pemakaian produksi, atau koreksi stok BMHP.",
+      "type": "object",
+      "properties": {
+        "bmhpId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "bmhpName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "delta": { "type": "number" },
+        "unit": { "type": "string", "maxLength": 24 },
+        "reason": { "type": "string", "enum": ["restock", "produksi", "koreksi"] },
+        "note": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["bmhpId", "bmhpName", "delta", "unit", "reason", "note", "createdAt"]
+    },
+    "HppDraft": {
+      "title": "HppDraft",
+      "description": "Draf resep kalkulator HPP, packing, biaya pengolahan, dan konfigurasi timer.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "enum": ["Cookies", "Puding", "Hampers"] },
+        "yieldQty": { "type": "number" },
+        "marginPercent": { "type": "number" },
+        "prodMinutes": { "type": "number" },
+        "isTimerMode": { "type": "boolean" },
+        "ingredients": { "type": "array" },
+        "packing": { "type": "array" },
+        "production": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "category", "yieldQty", "marginPercent", "prodMinutes", "isTimerMode", "ingredients", "packing", "production", "updatedAt"]
+    },
+    "OnlineOrder": {
+      "title": "OnlineOrder",
+      "description": "Pesanan online yang masuk dari Katalog Online Publik (berisi PII pelanggan, hanya dapat dibaca pemilik).",
+      "type": "object",
+      "properties": {
+        "orderNumber": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "customerPhone": { "type": "string", "minLength": 6, "maxLength": 30 },
+        "deliveryType": { "type": "string", "enum": ["pickup", "delivery"] },
+        "address": { "type": "string", "maxLength": 300 },
+        "note": { "type": "string", "maxLength": 300 },
+        "items": { "type": "array" },
+        "total": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["qris", "transfer", "cod"] },
+        "status": { "type": "string", "enum": ["pending", "processing", "ready", "completed", "cancelled"] },
+        "stockDeducted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderNumber", "customerName", "customerPhone", "deliveryType", "address", "note", "items", "total", "paymentMethod", "status", "stockDeducted", "createdAt", "updatedAt"]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Riwayat transaksi lunas dari POS QRIS maupun pesanan online yang sudah selesai.",
+      "type": "object",
+      "properties": {
+        "orderNumber": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "source": { "type": "string", "enum": ["pos", "online"] },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "items": { "type": "array" },
+        "total": { "type": "number" },
+        "estimatedProfit": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["qris", "tunai", "transfer", "cod"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderNumber", "source", "customerName", "items", "total", "estimatedProfit", "paymentMethod", "createdAt"]
+    },
+    "NotificationItem": {
+      "title": "NotificationItem",
+      "description": "Notifikasi real-time pemilik untuk pesanan online baru dan peringatan stok produk/BMHP.",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["online_order", "product_low", "product_out", "bmhp_low", "bmhp_out"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "targetTab": { "type": "string", "enum": ["orders", "stock-products", "stock-bmhp", "dashboard"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "isRead": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["type", "title", "message", "targetTab", "targetId", "isRead", "createdAt"]
+    },
+    "PublicStoreConfig": {
+      "title": "PublicStoreConfig",
+      "description": "Informasi toko yang tampil pada halaman Katalog Online Publik.",
+      "type": "object",
+      "properties": {
+        "storeName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "whatsappNumber": { "type": "string", "minLength": 6, "maxLength": 25 },
+        "instagramHandle": { "type": "string", "maxLength": 60 },
+        "promoText": { "type": "string", "maxLength": 160 },
+        "deliveryNote": { "type": "string", "maxLength": 240 },
+        "isStoreOpen": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["storeName", "whatsappNumber", "instagramHandle", "promoText", "deliveryNote", "isStoreOpen", "updatedAt"]
+    },
+    "PrivateSettings": {
+      "title": "PrivateSettings",
+      "description": "Pengaturan operasional privat pemilik toko.",
+      "type": "object",
+      "properties": {
+        "defaultLowStock": { "type": "number" },
+        "soundEnabled": { "type": "boolean" },
+        "seededDemo": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["defaultLowStock", "soundEnabled", "seededDemo", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/PrivateSettings" },
+      "description": "Daftar UID admin tambahan yang dapat mengakses panel pemilik."
+    },
+    "/publicProducts/{productId}": {
+      "schema": { "$ref": "#/entities/PublicProduct" },
+      "description": "Katalog produk jadi (dapat dibaca publik jika isPublished == true)."
+    },
+    "/productCosts/{productId}": {
+      "schema": { "$ref": "#/entities/ProductCost" },
+      "description": "Data HPP dan target margin (privat pemilik)."
+    },
+    "/bmhpItems/{bmhpId}": {
+      "schema": { "$ref": "#/entities/BmhpItem" },
+      "description": "Inventaris BMHP bahan baku dan kemasan (privat pemilik)."
+    },
+    "/bmhpMovements/{movementId}": {
+      "schema": { "$ref": "#/entities/BmhpMovement" },
+      "description": "Riwayat pergerakan stok BMHP (privat pemilik)."
+    },
+    "/hppDrafts/{draftId}": {
+      "schema": { "$ref": "#/entities/HppDraft" },
+      "description": "Draf kalkulator HPP tersimpan (privat pemilik)."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/OnlineOrder" },
+      "description": "Antrean pesanan online masuk (create oleh pelanggan publik, baca/kelola khusus pemilik)."
+    },
+    "/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/Transaction" },
+      "description": "Riwayat transaksi lunas POS dan pesanan online (privat pemilik)."
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/NotificationItem" },
+      "description": "Notifikasi real-time pemilik untuk pesanan online dan stok menipis/habis."
+    },
+    "/publicStoreConfig/{configId}": {
+      "schema": { "$ref": "#/entities/PublicStoreConfig" },
+      "description": "Profil toko publik untuk halaman Katalog Online."
+    },
+    "/privateSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/PrivateSettings" },
+      "description": "Pengaturan operasional privat pemilik."
+    }
+  }
+}

@@ -1,0 +1,296 @@
+import 'dotenv/config';
+import express from 'express';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { GoogleGenAI } from '@google/genai';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const app = express();
+app.use(express.json({ limit: '8mb' }));
+
+const PORT = Number(process.env.PORT) || 3000;
+
+function getGeminiClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY belum dikonfigurasi pada panel Secrets.');
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+}
+
+interface ContentRequestBody {
+  productName?: string;
+  category?: string;
+  price?: string;
+  promo?: string;
+  orderInfo?: string;
+  contact?: string;
+  platform?: 'tiktok' | 'instagram' | 'youtube' | 'whatsapp';
+  tone?: 'santai' | 'fomo' | 'elegan' | 'hangat';
+  sellingPoints?: string;
+}
+
+app.post('/api/ai/content', async (req, res) => {
+  try {
+    const body = (req.body ?? {}) as ContentRequestBody;
+    const productName = String(body.productName ?? '').trim().slice(0, 120);
+    if (!productName) {
+      return res.status(400).json({ error: 'Nama produk wajib diisi.' });
+    }
+
+    const category = String(body.category ?? 'Cookies').trim().slice(0, 40);
+    const price = String(body.price ?? 'Rp 15.000 / pcs').trim().slice(0, 60);
+    const promo = String(body.promo ?? 'Fresh from Oven').trim().slice(0, 80);
+    const orderInfo = String(body.orderInfo ?? 'Ready Stock & Open PO • Bisa QRIS').trim().slice(0, 140);
+    const contact = String(body.contact ?? '@maniskala.id').trim().slice(0, 120);
+    const sellingPoints = String(body.sellingPoints ?? '').trim().slice(0, 300);
+
+    const platformMap: Record<string, string> = {
+      tiktok: 'TikTok (video pendek vertikal 9:16, hook cepat 2 detik pertama)',
+      instagram: 'Instagram Reels & Story (visual hangat estetik, rasio 4:5 / 9:16)',
+      youtube: 'YouTube Shorts (judul/hook ringkas, mudah ditemukan di pencarian)',
+      whatsapp: 'WhatsApp Broadcast & Status (akrab, langsung ke inti, ajakan balas pesan)',
+    };
+    const toneMap: Record<string, string> = {
+      santai: 'Santai, ramah, dan dekat seperti rekomendasi teman',
+      fomo: 'Enerjik, terbatas (kuota PO/batch harian), mendorong pesan sekarang',
+      elegan: 'Hangat, premium, cocok untuk kado & hampers spesial',
+      hangat: 'Homemade rumahan yang jujur, menggugah selera, penuh perhatian pada bahan',
+    };
+
+    const platformLabel = platformMap[body.platform ?? 'instagram'] ?? platformMap.instagram;
+    const toneLabel = toneMap[body.tone ?? 'hangat'] ?? toneMap.hangat;
+
+    const ai = getGeminiClient();
+
+    const prompt = `Buatkan paket konten pemasaran siap pakai dalam Bahasa Indonesia untuk produk bakery UMKM bernama ManisKala.id:
+- Nama Produk: ${productName}
+- Kategori: ${category}
+- Harga: ${price}
+- Promo/Badge: ${promo}
+- Info Order: ${orderInfo}
+- Kontak/Akun: ${contact}
+- Keunggulan Tambahan: ${sellingPoints || 'Dibuat fresh setiap hari dengan bahan pilihan, tekstur lembut dan rasa pas tidak bikin eneg.'}
+- Platform Target: ${platformLabel}
+- Gaya Bahasa: ${toneLabel}
+
+Hasilkan output JSON terstruktur yang natural, realistis untuk pembeli Indonesia, tidak berlebihan, dan langsung siap disalin.`;
+
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      store: false,
+      system_instruction:
+        'Anda adalah copywriter dan social media strategist spesialis UMKM kuliner bakery & dessert Indonesia. Tulis Bahasa Indonesia yang luwes, menggugah selera, dan siap posting. Prompt gambar dan video ditulis dalam Bahasa Inggris agar optimal untuk generator visual.',
+      input: prompt,
+      generation_config: {
+        thinking_level: 'low',
+      },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            hook: {
+              type: 'string',
+              description: 'Kalimat pembuka 1-2 kalimat yang menghentikan scroll.',
+            },
+            caption: {
+              type: 'string',
+              description: 'Caption lengkap berisi hook, cerita singkat rasa/tekstur, info harga/promo, dan CTA jelas.',
+            },
+            cta: {
+              type: 'string',
+              description: 'Satu kalimat ajakan bertindak yang ringkas.',
+            },
+            seoKeywords: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '6 sampai 8 kata kunci SEO Bahasa Indonesia yang relevan.',
+            },
+            hashtags: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '8 sampai 12 tagar relevan diawali tanda #.',
+            },
+            imagePrompt: {
+              type: 'string',
+              description: 'Prompt fotografi produk bakery komersial dalam Bahasa Inggris.',
+            },
+            videoPrompt: {
+              type: 'string',
+              description: 'Storyboard prompt video pendek 8-12 detik dalam Bahasa Inggris dengan timestamp.',
+            },
+          },
+          required: ['hook', 'caption', 'cta', 'seoKeywords', 'hashtags', 'imagePrompt', 'videoPrompt'],
+        },
+      },
+    });
+
+    const rawText = interaction.output_text?.trim();
+    if (!rawText) {
+      return res.status(502).json({ error: 'Respons AI kosong. Silakan coba kembali.' });
+    }
+
+    const parsed = JSON.parse(rawText);
+    return res.json({ data: parsed });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Gagal membuat konten AI.';
+    console.error('[AI Content Error]', message);
+    return res.status(500).json({ error: message });
+  }
+});
+
+interface FlyerRequestBody {
+  productName?: string;
+  category?: string;
+  price?: string;
+  promo?: string;
+  orderInfo?: string;
+  contact?: string;
+  style?: 'caramel' | 'berry' | 'luxury' | 'matcha';
+  ratio?: '1:1' | '4:5' | '9:16';
+  referenceImageBase64?: string;
+  referenceImageMime?: string;
+}
+
+const ALLOWED_RATIOS = new Set(['1:1', '4:5', '9:16']);
+const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+
+app.post('/api/ai/flyer', async (req, res) => {
+  try {
+    const body = (req.body ?? {}) as FlyerRequestBody;
+    const productName = String(body.productName ?? '').trim().slice(0, 120);
+    if (!productName) {
+      return res.status(400).json({ error: 'Nama produk wajib diisi untuk membuat flyer AI.' });
+    }
+
+    const category = String(body.category ?? 'Cookies').trim().slice(0, 40);
+    const price = String(body.price ?? 'Rp 15.000 / pcs').trim().slice(0, 60);
+    const promo = String(body.promo ?? 'FRESH FROM OVEN').trim().slice(0, 80);
+    const orderInfo = String(body.orderInfo ?? 'Ready Stock & Open PO • Bisa QRIS').trim().slice(0, 120);
+    const contact = String(body.contact ?? '@maniskala.id').trim().slice(0, 100);
+    const ratio = ALLOWED_RATIOS.has(body.ratio ?? '') ? (body.ratio as '1:1' | '4:5' | '9:16') : '4:5';
+
+    const stylePalette: Record<string, string> = {
+      caramel: 'warm artisan cream and golden caramel amber background, soft sunlit bakery tabletop, espresso brown serif typography, appetizing golden glow',
+      berry: 'soft blush cream and berry rose background, delicate patisserie mood, deep wine-rose typography, bright natural daylight',
+      luxury: 'dark espresso brown and warm gold luxury patisserie backdrop, moody boutique studio lighting, champagne gold accents, cream editorial typography',
+      matcha: 'fresh botanical cream and sage matcha green background, clean daylight cafe aesthetic, deep forest green typography',
+    };
+    const paletteDesc = stylePalette[body.style ?? 'caramel'] ?? stylePalette.caramel;
+
+    const hasRef =
+      typeof body.referenceImageBase64 === 'string' &&
+      body.referenceImageBase64.length > 0 &&
+      body.referenceImageBase64.length <= 6_500_000 &&
+      ALLOWED_IMAGE_MIMES.has(body.referenceImageMime ?? '');
+
+    const textPrompt = `Design a finished, high-converting commercial bakery promotional flyer poster for an Indonesian artisan dessert brand "ManisKala.id".
+Visual style: ${paletteDesc}. Clean modern editorial layout with generous spacing, sharp legible typography, subtle decorative warmth, and a mouth-watering hero photograph of ${productName} (${category}) in the center${hasRef ? ' faithfully matching the provided reference product photo' : ''}.
+Include ONLY the following exact, crisp, misspelled-free Indonesian text cleanly arranged on the poster:
+- Small top brand mark: "MANISKALA.ID"
+- Promo badge: "${promo.toUpperCase()}"
+- Main product title (large serif): "${productName}"
+- Highlighted price tag: "${price}"
+- Clean footer order bar: "${orderInfo}" and "${contact}"
+Ensure every word is spelled accurately, high contrast, properly aligned inside safe margins, no watermarks, no extra random gibberish text, no UI frames.`;
+
+    const ai = getGeminiClient();
+
+    const interaction = await ai.interactions.create({
+      model: 'gemini-3.1-flash-lite-image',
+      store: false,
+      input: hasRef
+        ? [
+            {
+              type: 'image',
+              data: body.referenceImageBase64 as string,
+              mime_type: body.referenceImageMime as string,
+            },
+            {
+              type: 'text',
+              text: textPrompt,
+            },
+          ]
+        : textPrompt,
+      response_format: {
+        type: 'image',
+        aspect_ratio: ratio,
+      },
+    });
+
+    let imageUrl: string | null = null;
+    const directImg = interaction.output_image;
+    if (directImg?.data) {
+      const mimeType = directImg.mime_type || 'image/png';
+      imageUrl = `data:${mimeType};base64,${directImg.data}`;
+    } else {
+      for (const step of interaction.steps ?? []) {
+        if (step.type === 'model_output') {
+          for (const block of step.content ?? []) {
+            if (block.type === 'image' && block.data) {
+              const mimeType = block.mime_type || 'image/png';
+              imageUrl = `data:${mimeType};base64,${block.data}`;
+              break;
+            }
+          }
+        }
+        if (imageUrl) break;
+      }
+    }
+
+    if (!imageUrl) {
+      return res.status(502).json({
+        error: 'Model tidak mengembalikan gambar flyer. Silakan coba kembali atau gunakan Mode Gratis.',
+      });
+    }
+
+    return res.json({ imageUrl });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Gagal membuat flyer AI.';
+    console.error('[AI Flyer Error]', message);
+    const lower = message.toLowerCase();
+    const status =
+      lower.includes('api key') || lower.includes('billing') || lower.includes('quota') || lower.includes('403') || lower.includes('429')
+        ? 402
+        : 500;
+    return res.status(status).json({ error: message });
+  }
+});
+
+async function startServer() {
+  const isProd = process.env.NODE_ENV === 'production';
+
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(__dirname, 'dist');
+    if (fs.existsSync(distPath)) {
+      app.use(express.static(distPath));
+      app.get('*', (_req, res) => {
+        res.sendFile(path.join(distPath, 'index.html'));
+      });
+    }
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`ManisKala.id server berjalan di http://localhost:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Gagal menjalankan server:', err);
+  process.exit(1);
+});
