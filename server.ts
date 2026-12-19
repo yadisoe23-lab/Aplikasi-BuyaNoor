@@ -351,6 +351,7 @@ interface SheetsSyncItemInput {
 
 interface SheetsSyncBody {
   webhookUrl?: string;
+  target?: 'transaksi' | 'bmhp';
   mode?: 'append' | 'update_profit';
   computeProfitOnServer?: boolean;
   items?: SheetsSyncItemInput[];
@@ -364,6 +365,19 @@ interface SheetsSyncBody {
     total?: number;
     estimatedProfit?: number;
     status?: string;
+    staffName?: string;
+  };
+  bmhpRow?: {
+    movementId?: string;
+    date?: string;
+    bmhpName?: string;
+    bmhpType?: string;
+    reason?: string;
+    delta?: number;
+    unit?: string;
+    stockAfter?: number;
+    note?: string;
+    staffName?: string;
   };
 }
 
@@ -464,12 +478,20 @@ function isValidAppsScriptUrl(rawUrl: string): boolean {
 
 app.post('/api/sheets/sync', async (req, res) => {
   try {
-    const authorized = await verifyFirebaseCallerRole(req.headers.authorization, 'staff');
+    const body = (req.body ?? {}) as SheetsSyncBody;
+    const isBmhpTarget = body.target === 'bmhp';
+    const authorized = await verifyFirebaseCallerRole(
+      req.headers.authorization,
+      isBmhpTarget ? 'admin_kasir' : 'staff'
+    );
     if (!authorized) {
-      return res.status(403).json({ error: 'Sesi staf tidak valid untuk sinkronisasi Google Sheets.' });
+      return res.status(403).json({
+        error: isBmhpTarget
+          ? 'Hanya Admin atau Admin Kasir yang dapat mengirim riwayat BMHP ke Google Sheets.'
+          : 'Sesi staf tidak valid untuk sinkronisasi Google Sheets.',
+      });
     }
 
-    const body = (req.body ?? {}) as SheetsSyncBody;
     const webhookUrl = String(body.webhookUrl ?? '').trim();
     if (!webhookUrl || !isValidAppsScriptUrl(webhookUrl)) {
       return res.status(400).json({
@@ -477,36 +499,60 @@ app.post('/api/sheets/sync', async (req, res) => {
       });
     }
 
-    const r = body.row ?? {};
-    let resolvedProfit = Number.isFinite(Number(r.estimatedProfit)) ? Number(r.estimatedProfit) : 0;
     let profitComputedOnServer = false;
+    let payload: Record<string, unknown>;
 
-    if (body.computeProfitOnServer && Array.isArray(body.items) && serverHppCache.size > 0) {
-      let sumProfit = 0;
-      for (const it of body.items.slice(0, 40)) {
-        const pid = String(it?.productId ?? '').trim();
-        const price = Number(it?.price);
-        const qty = Number(it?.qty);
-        if (!Number.isFinite(price) || !Number.isFinite(qty) || qty <= 0) continue;
-        const hpp = pid && serverHppCache.has(pid) ? (serverHppCache.get(pid) ?? 0) : Math.round(price * 0.6);
-        sumProfit += (price - hpp) * qty;
+    if (isBmhpTarget) {
+      const b = body.bmhpRow ?? {};
+      payload = {
+        target: 'bmhp',
+        movementId: String(b.movementId ?? '').slice(0, 80),
+        date: String(b.date ?? new Date().toLocaleString('id-ID')).slice(0, 60),
+        bmhpName: String(b.bmhpName ?? '').slice(0, 120),
+        bmhpType: String(b.bmhpType ?? 'Bahan Baku').slice(0, 30),
+        reason: String(b.reason ?? 'koreksi').slice(0, 30),
+        delta: Number.isFinite(Number(b.delta)) ? Number(b.delta) : 0,
+        unit: String(b.unit ?? 'pcs').slice(0, 24),
+        stockAfter:
+          b.stockAfter !== undefined && Number.isFinite(Number(b.stockAfter))
+            ? Number(b.stockAfter)
+            : '',
+        note: String(b.note ?? '').slice(0, 240),
+        staffName: String(b.staffName ?? '').slice(0, 100),
+      };
+    } else {
+      const r = body.row ?? {};
+      let resolvedProfit = Number.isFinite(Number(r.estimatedProfit)) ? Number(r.estimatedProfit) : 0;
+
+      if (body.computeProfitOnServer && Array.isArray(body.items) && serverHppCache.size > 0) {
+        let sumProfit = 0;
+        for (const it of body.items.slice(0, 40)) {
+          const pid = String(it?.productId ?? '').trim();
+          const price = Number(it?.price);
+          const qty = Number(it?.qty);
+          if (!Number.isFinite(price) || !Number.isFinite(qty) || qty <= 0) continue;
+          const hpp = pid && serverHppCache.has(pid) ? (serverHppCache.get(pid) ?? 0) : Math.round(price * 0.6);
+          sumProfit += (price - hpp) * qty;
+        }
+        resolvedProfit = Math.round(sumProfit);
+        profitComputedOnServer = true;
       }
-      resolvedProfit = Math.round(sumProfit);
-      profitComputedOnServer = true;
-    }
 
-    const payload = {
-      mode: body.mode === 'update_profit' ? 'update_profit' : 'append',
-      orderNumber: String(r.orderNumber ?? '').slice(0, 60),
-      date: String(r.date ?? new Date().toLocaleString('id-ID')).slice(0, 60),
-      source: String(r.source ?? 'POS').slice(0, 30),
-      customerName: String(r.customerName ?? 'Pelanggan Umum').slice(0, 120),
-      itemsSummary: String(r.itemsSummary ?? '').slice(0, 500),
-      paymentMethod: String(r.paymentMethod ?? 'QRIS').slice(0, 30),
-      total: Number.isFinite(Number(r.total)) ? Number(r.total) : 0,
-      estimatedProfit: resolvedProfit,
-      status: String(r.status ?? 'LUNAS').slice(0, 30),
-    };
+      payload = {
+        target: 'transaksi',
+        mode: body.mode === 'update_profit' ? 'update_profit' : 'append',
+        orderNumber: String(r.orderNumber ?? '').slice(0, 60),
+        date: String(r.date ?? new Date().toLocaleString('id-ID')).slice(0, 60),
+        source: String(r.source ?? 'POS').slice(0, 30),
+        customerName: String(r.customerName ?? 'Pelanggan Umum').slice(0, 120),
+        itemsSummary: String(r.itemsSummary ?? '').slice(0, 500),
+        paymentMethod: String(r.paymentMethod ?? 'QRIS').slice(0, 30),
+        total: Number.isFinite(Number(r.total)) ? Number(r.total) : 0,
+        estimatedProfit: resolvedProfit,
+        status: String(r.status ?? 'LUNAS').slice(0, 30),
+        staffName: String(r.staffName ?? '').slice(0, 100),
+      };
+    }
 
     const upstream = await fetch(webhookUrl, {
       method: 'POST',

@@ -14,6 +14,9 @@ import {
   Image as ImageIcon,
   Pencil,
   Tags,
+  Calendar,
+  FileSpreadsheet,
+  Loader2,
 } from 'lucide-react';
 import type {
   BmhpItem,
@@ -25,7 +28,7 @@ import type {
   PublicProduct,
   StockSubTab,
 } from '../types';
-import { formatDateTime, formatRp } from '../lib/format';
+import { formatDateTime, formatRp, toDateObj } from '../lib/format';
 import { ProductImage } from '../components/ProductImage';
 import { getDefaultImageByCategory, PRODUCT_IMAGE_PRESETS } from '../data/assets';
 import { compressProductImage } from '../lib/image';
@@ -248,6 +251,13 @@ interface InventoryViewProps {
     note: string;
   }) => Promise<void>;
   onDeleteBmhp: (bmhpId: string) => Promise<void>;
+  bmhpLimit?: number;
+  isAdminKasir?: boolean;
+  onLoadMoreBmhpMovements?: () => void;
+  onSyncBmhpToSheets?: (
+    movement: BmhpMovement,
+    options?: { silent?: boolean }
+  ) => Promise<{ ok: boolean; updated: boolean }>;
 }
 
 export function InventoryView({
@@ -268,6 +278,10 @@ export function InventoryView({
   onAddBmhp,
   onAdjustBmhpStock,
   onDeleteBmhp,
+  bmhpLimit = 100,
+  isAdminKasir = true,
+  onLoadMoreBmhpMovements,
+  onSyncBmhpToSheets,
 }: InventoryViewProps) {
   const { showToast } = useToast();
   const [search, setSearch] = useState('');
@@ -318,6 +332,37 @@ export function InventoryView({
   const [adjDelta, setAdjDelta] = useState(100);
   const [adjReason, setAdjReason] = useState<BmhpReason>('restock');
   const [adjNote, setAdjNote] = useState('');
+
+  // Kontrol Riwayat Pergerakan Stok BMHP (Admin & Admin Kasir)
+  const [showBmhpLog, setShowBmhpLog] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('buyanoor_hide_bmhp_log') !== '1';
+    } catch {
+      return true;
+    }
+  });
+  const [bmhpTimeFilter, setBmhpTimeFilter] = useState<
+    'all' | 'today' | '7d' | '30d' | 'custom'
+  >('all');
+  const [bmhpStartDate, setBmhpStartDate] = useState('');
+  const [bmhpEndDate, setBmhpEndDate] = useState('');
+  const [bmhpReasonFilter, setBmhpReasonFilter] = useState<'all' | BmhpReason>('all');
+  const [bmhpLogSearch, setBmhpLogSearch] = useState('');
+  const [bmhpLogLimit, setBmhpLogLimit] = useState<number | 'all'>(25);
+  const [syncingBmhpId, setSyncingBmhpId] = useState<string | null>(null);
+  const [bulkSyncingBmhp, setBulkSyncingBmhp] = useState(false);
+
+  const toggleBmhpLog = () => {
+    setShowBmhpLog((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('buyanoor_hide_bmhp_log', next ? '0' : '1');
+      } catch {
+        // Abaikan error penyimpanan lokal
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (categories.length > 0 && !categories.includes(pCat)) {
@@ -1004,36 +1049,330 @@ export function InventoryView({
             </div>
           </div>
 
-          {/* Riwayat Pergerakan BMHP */}
-          <div className="bg-white border border-[#EAE0D2] rounded-2xl p-5">
-            <h3 className="font-semibold text-sm text-[#231A16] mb-3">
-              Riwayat Pergerakan Stok BMHP
-            </h3>
-            {bmhpMovements.length === 0 ? (
-              <p className="text-xs text-[#6B5B53] py-4 text-center">
-                Belum ada log restock atau pemakaian produksi.
-              </p>
-            ) : (
-              <div className="divide-y divide-[#F3ECE1]">
-                {bmhpMovements.slice(0, 10).map((m) => (
-                  <div key={m.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
-                    <div className="min-w-0">
-                      <p className="font-semibold text-[#231A16] truncate">{m.bmhpName}</p>
-                      <p className="text-[#6B5B53] truncate">
-                        {m.reason === 'restock' ? 'Restock' : m.reason === 'produksi' ? 'Produksi' : 'Koreksi'} · {m.note}
-                      </p>
-                    </div>
-                    <div className="text-right shrink-0 tabular-nums">
-                      <p className={`font-bold ${m.delta >= 0 ? 'text-emerald-700' : 'text-[#BE123C]'}`}>
-                        {m.delta >= 0 ? `+${m.delta}` : m.delta} {m.unit}
-                      </p>
-                      <p className="text-[11px] text-[#8E7D74]">{formatDateTime(m.createdAt)}</p>
-                    </div>
+          {/* Riwayat Pergerakan BMHP (Admin & Admin Kasir) */}
+          {isAdminKasir && (() => {
+            const cleanLogQ = bmhpLogSearch.trim().toLowerCase();
+            const byTime = (() => {
+              if (bmhpTimeFilter === 'all') return bmhpMovements;
+              const now = new Date();
+              if (bmhpTimeFilter === 'today') {
+                const start = new Date(now);
+                start.setHours(0, 0, 0, 0);
+                return bmhpMovements.filter((m) => {
+                  const d = toDateObj(m.createdAt);
+                  return d ? d >= start : false;
+                });
+              }
+              if (bmhpTimeFilter === '7d') {
+                const start = new Date(now);
+                start.setDate(now.getDate() - 6);
+                start.setHours(0, 0, 0, 0);
+                return bmhpMovements.filter((m) => {
+                  const d = toDateObj(m.createdAt);
+                  return d ? d >= start : false;
+                });
+              }
+              if (bmhpTimeFilter === '30d') {
+                const start = new Date(now);
+                start.setDate(now.getDate() - 29);
+                start.setHours(0, 0, 0, 0);
+                return bmhpMovements.filter((m) => {
+                  const d = toDateObj(m.createdAt);
+                  return d ? d >= start : false;
+                });
+              }
+              const sObj = bmhpStartDate ? new Date(`${bmhpStartDate}T00:00:00`) : null;
+              const eObj = bmhpEndDate ? new Date(`${bmhpEndDate}T23:59:59.999`) : null;
+              return bmhpMovements.filter((m) => {
+                const d = toDateObj(m.createdAt);
+                if (!d) return false;
+                if (sObj && d < sObj) return false;
+                if (eObj && d > eObj) return false;
+                return true;
+              });
+            })();
+
+            const matchedMovements = byTime.filter((m) => {
+              if (bmhpReasonFilter !== 'all' && m.reason !== bmhpReasonFilter) return false;
+              if (!cleanLogQ) return true;
+              return (
+                m.bmhpName.toLowerCase().includes(cleanLogQ) ||
+                m.note.toLowerCase().includes(cleanLogQ)
+              );
+            });
+
+            const displayedMovements =
+              bmhpLogLimit === 'all'
+                ? matchedMovements
+                : matchedMovements.slice(0, bmhpLogLimit);
+
+            const handleBulkSyncBmhp = async () => {
+              if (!onSyncBmhpToSheets || displayedMovements.length === 0) return;
+              setBulkSyncingBmhp(true);
+              let okCount = 0;
+              let dupCount = 0;
+              try {
+                for (const mov of displayedMovements) {
+                  const res = await onSyncBmhpToSheets(mov, { silent: true });
+                  if (res.ok) {
+                    if (res.updated) dupCount += 1;
+                    else okCount += 1;
+                  }
+                }
+                if (okCount > 0 || dupCount > 0) {
+                  showToast(
+                    `${okCount} log BMHP baru terkirim ke sheet Riwayat BMHP${dupCount > 0 ? ` (${dupCount} sudah tersedia)` : ''}.`
+                  );
+                } else {
+                  showToast(
+                    'Gagal mengirim ke Google Sheets. Periksa URL Web App di menu Pengaturan.',
+                    'error'
+                  );
+                }
+              } finally {
+                setBulkSyncingBmhp(false);
+              }
+            };
+
+            return (
+              <div className="bg-white border border-[#EAE0D2] rounded-2xl p-5 space-y-4">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-semibold text-sm text-[#231A16]">
+                      Riwayat Pergerakan Stok BMHP
+                    </h3>
+                    <p className="text-xs text-[#6B5B53] tabular-nums">
+                      {showBmhpLog
+                        ? `Menampilkan ${displayedMovements.length} dari ${matchedMovements.length} log pergerakan BMHP.`
+                        : `Log disembunyikan · ${matchedMovements.length} log cocok pada filter.`}
+                    </p>
                   </div>
-                ))}
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {showBmhpLog && onSyncBmhpToSheets && displayedMovements.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={bulkSyncingBmhp}
+                        onClick={() => void handleBulkSyncBmhp()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-60 text-emerald-900 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                      >
+                        {bulkSyncingBmhp ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <FileSpreadsheet className="w-3.5 h-3.5" />
+                        )}
+                        Kirim ke Sheets ({displayedMovements.length})
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={toggleBmhpLog}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] hover:bg-[#F7F1E7] text-[#231A16] text-xs font-semibold cursor-pointer whitespace-nowrap"
+                    >
+                      {showBmhpLog ? (
+                        <>
+                          <EyeOff className="w-3.5 h-3.5 text-[#6B5B53]" />
+                          Sembunyikan Log
+                        </>
+                      ) : (
+                        <>
+                          <Eye className="w-3.5 h-3.5 text-[#C26D1F]" />
+                          Tampilkan Log ({matchedMovements.length})
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {showBmhpLog && (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex items-center gap-1 bg-[#FDFBF7] border border-[#EAE0D2] rounded-xl p-1">
+                          {[
+                            { id: 'all', label: 'Semua' },
+                            { id: 'restock', label: 'Restock' },
+                            { id: 'produksi', label: 'Produksi' },
+                            { id: 'koreksi', label: 'Koreksi' },
+                          ].map((r) => (
+                            <button
+                              key={r.id}
+                              type="button"
+                              onClick={() => setBmhpReasonFilter(r.id as 'all' | BmhpReason)}
+                              className={`px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                                bmhpReasonFilter === r.id
+                                  ? 'bg-[#231A16] text-white'
+                                  : 'text-[#6B5B53] hover:text-[#231A16]'
+                              }`}
+                            >
+                              {r.label}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="inline-flex items-center gap-1.5 rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] px-2.5 py-1.5">
+                          <Calendar className="w-3.5 h-3.5 text-[#9C5312] shrink-0" />
+                          <select
+                            value={bmhpTimeFilter}
+                            onChange={(e) =>
+                              setBmhpTimeFilter(
+                                e.target.value as 'all' | 'today' | '7d' | '30d' | 'custom'
+                              )
+                            }
+                            aria-label="Filter waktu log BMHP"
+                            className="bg-transparent text-xs font-semibold text-[#231A16] outline-none cursor-pointer"
+                          >
+                            <option value="all">Semua Waktu</option>
+                            <option value="today">Hari Ini</option>
+                            <option value="7d">7 Hari Terakhir</option>
+                            <option value="30d">30 Hari Terakhir</option>
+                            <option value="custom">Rentang Tanggal</option>
+                          </select>
+                        </div>
+
+                        {bmhpTimeFilter === 'custom' && (
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                            <input
+                              type="date"
+                              value={bmhpStartDate}
+                              onChange={(e) => setBmhpStartDate(e.target.value)}
+                              aria-label="Dari tanggal BMHP"
+                              className="rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] px-2.5 py-1 text-xs text-[#231A16] outline-none focus:border-[#C26D1F]"
+                            />
+                            <span className="text-[#6B5B53]">s.d.</span>
+                            <input
+                              type="date"
+                              value={bmhpEndDate}
+                              onChange={(e) => setBmhpEndDate(e.target.value)}
+                              aria-label="Sampai tanggal BMHP"
+                              className="rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] px-2.5 py-1 text-xs text-[#231A16] outline-none focus:border-[#C26D1F]"
+                            />
+                          </div>
+                        )}
+
+                        <div className="inline-flex items-center gap-1.5 rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] px-2.5 py-1.5">
+                          <span className="text-[11px] text-[#6B5B53]">Tampil:</span>
+                          <select
+                            value={bmhpLogLimit === 'all' ? 'all' : String(bmhpLogLimit)}
+                            onChange={(e) =>
+                              setBmhpLogLimit(
+                                e.target.value === 'all' ? 'all' : Number(e.target.value)
+                              )
+                            }
+                            aria-label="Jumlah baris BMHP ditampilkan"
+                            className="bg-transparent text-xs font-semibold text-[#231A16] outline-none cursor-pointer tabular-nums"
+                          >
+                            <option value="10">10 baris</option>
+                            <option value="25">25 baris</option>
+                            <option value="50">50 baris</option>
+                            <option value="100">100 baris</option>
+                            <option value="all">Semua ({matchedMovements.length})</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="relative w-full sm:w-52">
+                        <Search className="w-3.5 h-3.5 text-[#8E7D74] absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={bmhpLogSearch}
+                          onChange={(e) => setBmhpLogSearch(e.target.value)}
+                          placeholder="Cari bahan / catatan..."
+                          className="w-full rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] pl-8 pr-3 py-1.5 text-xs outline-none focus:border-[#C26D1F]"
+                        />
+                      </div>
+                    </div>
+
+                    {displayedMovements.length === 0 ? (
+                      <p className="text-xs text-[#6B5B53] py-6 text-center">
+                        Tidak ada log pergerakan BMHP yang cocok dengan filter ini.
+                      </p>
+                    ) : (
+                      <div className="divide-y divide-[#F3ECE1]">
+                        {displayedMovements.map((m) => (
+                          <div key={m.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
+                            <div className="min-w-0">
+                              <p className="font-semibold text-[#231A16] truncate">{m.bmhpName}</p>
+                              <p className="text-[#6B5B53] truncate">
+                                {m.reason === 'restock'
+                                  ? 'Restock'
+                                  : m.reason === 'produksi'
+                                    ? 'Produksi'
+                                    : 'Koreksi'}{' '}
+                                · {m.note}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-3 shrink-0">
+                              <div className="text-right tabular-nums">
+                                <p
+                                  className={`font-bold ${
+                                    m.delta >= 0 ? 'text-emerald-700' : 'text-[#BE123C]'
+                                  }`}
+                                >
+                                  {m.delta >= 0 ? `+${m.delta}` : m.delta} {m.unit}
+                                </p>
+                                <p className="text-[11px] text-[#8E7D74]">
+                                  {formatDateTime(m.createdAt)}
+                                </p>
+                              </div>
+                              {onSyncBmhpToSheets && (
+                                <button
+                                  type="button"
+                                  disabled={syncingBmhpId === m.id || bulkSyncingBmhp}
+                                  onClick={async () => {
+                                    setSyncingBmhpId(m.id);
+                                    try {
+                                      await onSyncBmhpToSheets(m);
+                                    } finally {
+                                      setSyncingBmhpId(null);
+                                    }
+                                  }}
+                                  title="Kirim log ini ke sheet Riwayat BMHP"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#EAE0D2] bg-white hover:bg-emerald-50 text-[11px] font-semibold text-emerald-800 cursor-pointer disabled:opacity-60"
+                                >
+                                  {syncingBmhpId === m.id ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    <FileSpreadsheet className="w-3 h-3" />
+                                  )}
+                                  Sheets
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {(matchedMovements.length > displayedMovements.length ||
+                      (onLoadMoreBmhpMovements && bmhpMovements.length >= bmhpLimit)) && (
+                      <div className="pt-2 flex flex-wrap items-center justify-center gap-2">
+                        {matchedMovements.length > displayedMovements.length && (
+                          <button
+                            type="button"
+                            onClick={() => setBmhpLogLimit('all')}
+                            className="px-4 py-2 rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] hover:bg-[#F7F1E7] text-xs font-semibold text-[#231A16] cursor-pointer"
+                          >
+                            Tampilkan Semua di Filter ({matchedMovements.length} Log)
+                          </button>
+                        )}
+                        {onLoadMoreBmhpMovements && bmhpMovements.length >= bmhpLimit && (
+                          <button
+                            type="button"
+                            onClick={onLoadMoreBmhpMovements}
+                            className="px-4 py-2 rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] hover:bg-[#F7F1E7] text-xs font-semibold text-[#231A16] cursor-pointer"
+                          >
+                            Muat Lebih Banyak dari Cloud (+100 Log)
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </>
+                )}
               </div>
-            )}
-          </div>
+            );
+          })()}
         </div>
       )}
 

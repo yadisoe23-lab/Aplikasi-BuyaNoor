@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   MessageCircle,
   Printer,
@@ -14,6 +14,10 @@ import {
   FileSpreadsheet,
   Loader2,
   Trash2,
+  Eye,
+  EyeOff,
+  Calendar,
+  UserCheck,
 } from 'lucide-react';
 import {
   DEFAULT_STORE_ADDRESS,
@@ -21,13 +25,21 @@ import {
   type OrderStatus,
   type PublicStoreConfig,
   type ReceiptData,
+  type UserRole,
 } from '../types';
-import { formatDateTime, formatRp, sanitizeWaPhone } from '../lib/format';
+import {
+  formatDateTime,
+  formatRp,
+  getLocalDateKey,
+  sanitizeWaPhone,
+  toDateObj,
+} from '../lib/format';
 import { buildGoogleMapsPinUrl } from '../lib/shipping';
 
 interface OnlineOrdersViewProps {
   orders: OnlineOrder[];
   storeConfig: PublicStoreConfig;
+  userRole?: UserRole | null;
   canDelete?: boolean;
   onUpdateStatus: (order: OnlineOrder, nextStatus: OrderStatus) => Promise<void>;
   onUpdateShippingFee: (order: OnlineOrder, realShippingFee: number) => Promise<void>;
@@ -56,6 +68,7 @@ const WA_STAGE_LABEL: Record<OrderStatus, string> = {
 export function OnlineOrdersView({
   orders,
   storeConfig,
+  userRole,
   canDelete = false,
   onUpdateStatus,
   onUpdateShippingFee,
@@ -64,8 +77,23 @@ export function OnlineOrdersView({
   onOpenReceipt,
   onOpenStorefront,
 }: OnlineOrdersViewProps) {
+  const isKasirOnly = userRole === 'kasir';
+  const isAdminKasirView = !isKasirOnly;
+
   const [filter, setFilter] = useState<'all' | OrderStatus>('all');
+  const [timeFilter, setTimeFilter] = useState<'all' | 'today' | '7d' | '30d' | 'custom'>('all');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+  const [pageLimit, setPageLimit] = useState<number | 'all'>(25);
+  const [showOrderLog, setShowOrderLog] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('buyanoor_hide_orders_log') !== '1';
+    } catch {
+      return true;
+    }
+  });
   const [busyId, setBusyId] = useState<string | null>(null);
+  const busyLockRef = useRef<Set<string>>(new Set());
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [editingShippingId, setEditingShippingId] = useState<string | null>(null);
   const [shippingInput, setShippingInput] = useState<number>(0);
@@ -80,7 +108,82 @@ export function OnlineOrdersView({
 
   const storeAddress = (storeConfig.storeAddressLabel || '').trim() || DEFAULT_STORE_ADDRESS;
 
-  const filtered = orders.filter((o) => filter === 'all' || o.status === filter);
+  const toggleOrderLog = () => {
+    setShowOrderLog((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('buyanoor_hide_orders_log', next ? '0' : '1');
+      } catch {
+        // Abaikan error penyimpanan lokal
+      }
+      return next;
+    });
+  };
+
+  // Scope orders strictly: Kasir only sees active orders (pending/processing/ready) created today
+  const scopedOrders = (() => {
+    if (isKasirOnly) {
+      const todayKey = getLocalDateKey();
+      return orders.filter((o) => {
+        if (o.status !== 'pending' && o.status !== 'processing' && o.status !== 'ready') {
+          return false;
+        }
+        const d = toDateObj(o.createdAt);
+        return d ? getLocalDateKey(d) === todayKey : true;
+      });
+    }
+
+    if (timeFilter === 'all') return orders;
+    const now = new Date();
+    if (timeFilter === 'today') {
+      const start = new Date(now);
+      start.setHours(0, 0, 0, 0);
+      return orders.filter((o) => {
+        const d = toDateObj(o.createdAt);
+        return d ? d >= start : false;
+      });
+    }
+    if (timeFilter === '7d') {
+      const start = new Date(now);
+      start.setDate(now.getDate() - 6);
+      start.setHours(0, 0, 0, 0);
+      return orders.filter((o) => {
+        const d = toDateObj(o.createdAt);
+        return d ? d >= start : false;
+      });
+    }
+    if (timeFilter === '30d') {
+      const start = new Date(now);
+      start.setDate(now.getDate() - 29);
+      start.setHours(0, 0, 0, 0);
+      return orders.filter((o) => {
+        const d = toDateObj(o.createdAt);
+        return d ? d >= start : false;
+      });
+    }
+    const startObj = startDate ? new Date(`${startDate}T00:00:00`) : null;
+    const endObj = endDate ? new Date(`${endDate}T23:59:59.999`) : null;
+    return orders.filter((o) => {
+      const d = toDateObj(o.createdAt);
+      if (!d) return false;
+      if (startObj && d < startObj) return false;
+      if (endObj && d > endObj) return false;
+      return true;
+    });
+  })();
+
+  const activeStatusFilter =
+    isKasirOnly && (filter === 'completed' || filter === 'cancelled') ? 'all' : filter;
+
+  const matchedByStatus = scopedOrders.filter(
+    (o) => activeStatusFilter === 'all' || o.status === activeStatusFilter
+  );
+
+  const filtered =
+    isKasirOnly || pageLimit === 'all'
+      ? matchedByStatus
+      : matchedByStatus.slice(0, pageLimit);
+
   const filteredIdSet = new Set(filtered.map((o) => o.id));
   const selectedFilteredOrders = filtered.filter((o) => selectedOrderIds.includes(o.id));
   const allFilteredSelected =
@@ -111,13 +214,16 @@ export function OnlineOrdersView({
     setRestoreStockOnDelete(true);
     setDeleteModal({ title, subtitle, items });
   };
-  const countBy = (st: OrderStatus) => orders.filter((o) => o.status === st).length;
+  const countBy = (st: OrderStatus) => scopedOrders.filter((o) => o.status === st).length;
 
   const changeStatus = async (order: OnlineOrder, next: OrderStatus) => {
+    if (busyLockRef.current.has(order.id)) return;
+    busyLockRef.current.add(order.id);
     setBusyId(order.id);
     try {
       await onUpdateStatus(order, next);
     } finally {
+      busyLockRef.current.delete(order.id);
       setBusyId(null);
     }
   };
@@ -128,117 +234,239 @@ export function OnlineOrdersView({
   };
 
   const saveShipping = async (order: OnlineOrder) => {
+    if (busyLockRef.current.has(order.id)) return;
+    busyLockRef.current.add(order.id);
     setBusyId(order.id);
     try {
       await onUpdateShippingFee(order, Math.max(0, Math.round(Number(shippingInput) || 0)));
       setEditingShippingId(null);
     } finally {
+      busyLockRef.current.delete(order.id);
       setBusyId(null);
     }
   };
 
   const hasBankInfo = Boolean(storeConfig.bankName && storeConfig.bankAccountNumber);
 
+  const statusTabs = isKasirOnly
+    ? [
+        { id: 'all', label: `Aktif Hari Ini (${scopedOrders.length})` },
+        { id: 'pending', label: `Baru (${countBy('pending')})` },
+        { id: 'processing', label: `Diproses (${countBy('processing')})` },
+        { id: 'ready', label: `Siap (${countBy('ready')})` },
+      ]
+    : [
+        { id: 'all', label: `Semua (${scopedOrders.length})` },
+        { id: 'pending', label: `Baru (${countBy('pending')})` },
+        { id: 'processing', label: `Diproses (${countBy('processing')})` },
+        { id: 'ready', label: `Siap (${countBy('ready')})` },
+        { id: 'completed', label: `Selesai (${countBy('completed')})` },
+        { id: 'cancelled', label: `Batal (${countBy('cancelled')})` },
+      ];
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <p className="text-xs font-medium text-[#9C5312]">Antrean Katalog Online Real-Time</p>
+          <p className="text-xs font-medium text-[#9C5312]">
+            {isKasirOnly
+              ? 'Antrean Pesanan Aktif Hari Ini (Reset Otomatis Besok)'
+              : 'Antrean Katalog Online Real-Time'}
+          </p>
           <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#231A16] tracking-tight mt-0.5">
             Pesanan Online
           </h2>
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenStorefront}
-          className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#231A16] hover:bg-[#3A2C25] text-white text-xs font-semibold transition-colors cursor-pointer self-start sm:self-auto"
-        >
-          <ExternalLink className="w-3.5 h-3.5" />
-          Buka Halaman Katalog Online
-        </button>
-      </div>
-
-      {/* Filter status */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
-          {[
-            { id: 'all', label: `Semua (${orders.length})` },
-            { id: 'pending', label: `Baru (${countBy('pending')})` },
-            { id: 'processing', label: `Diproses (${countBy('processing')})` },
-            { id: 'ready', label: `Siap (${countBy('ready')})` },
-            { id: 'completed', label: `Selesai (${countBy('completed')})` },
-            { id: 'cancelled', label: `Batal (${countBy('cancelled')})` },
-          ].map((tab) => (
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          {isAdminKasirView && (
             <button
-              key={tab.id}
               type="button"
-              onClick={() => setFilter(tab.id as 'all' | OrderStatus)}
-              className={`px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors tabular-nums ${
-                filter === tab.id
-                  ? 'bg-[#231A16] text-white'
-                  : 'bg-white border border-[#EAE0D2] text-[#6B5B53] hover:text-[#231A16]'
-              }`}
+              onClick={toggleOrderLog}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-[#EAE0D2] bg-white hover:bg-[#F7F1E7] text-[#231A16] text-xs font-semibold transition-colors cursor-pointer"
             >
-              {tab.label}
+              {showOrderLog ? (
+                <>
+                  <EyeOff className="w-3.5 h-3.5 text-[#6B5B53]" />
+                  Sembunyikan Log
+                </>
+              ) : (
+                <>
+                  <Eye className="w-3.5 h-3.5 text-[#C26D1F]" />
+                  Tampilkan Log ({matchedByStatus.length})
+                </>
+              )}
             </button>
-          ))}
+          )}
+          <button
+            type="button"
+            onClick={onOpenStorefront}
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#231A16] hover:bg-[#3A2C25] text-white text-xs font-semibold transition-colors cursor-pointer"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            Buka Halaman Katalog Online
+          </button>
         </div>
-
-        {canDelete && onDeleteOrders && filtered.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#EAE0D2] bg-white text-xs font-semibold text-[#231A16] cursor-pointer whitespace-nowrap shrink-0">
-              <input
-                type="checkbox"
-                checked={allFilteredSelected}
-                onChange={toggleSelectAllFiltered}
-                className="w-3.5 h-3.5 accent-[#C26D1F] rounded cursor-pointer"
-              />
-              Pilih Semua ({filtered.length})
-            </label>
-
-            {selectedFilteredOrders.length > 0 && (
-              <button
-                type="button"
-                onClick={() =>
-                  openDeleteOrdersConfirm(
-                    `Hapus ${selectedFilteredOrders.length} Pesanan Terpilih?`,
-                    'Pesanan dan data pelacakan pembelinya akan dihapus permanen dari aplikasi.',
-                    selectedFilteredOrders
-                  )
-                }
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                Hapus Terpilih ({selectedFilteredOrders.length})
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() =>
-                openDeleteOrdersConfirm(
-                  `Bersihkan ${filtered.length} Pesanan di Kategori Ini?`,
-                  'Semua pesanan pada filter aktif beserta tautan lacaknya akan dihapus dari aplikasi.',
-                  filtered
-                )
-              }
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-[#B91C1C] text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              Bersihkan Simulasi ({filtered.length})
-            </button>
-          </div>
-        )}
       </div>
 
-      {filtered.length === 0 ? (
+      {/* Filter status & kontrol log (Admin & Admin Kasir) */}
+      {(isKasirOnly || showOrderLog) && (
+        <div className="space-y-3">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+              {statusTabs.map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setFilter(tab.id as 'all' | OrderStatus)}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors tabular-nums ${
+                    activeStatusFilter === tab.id
+                      ? 'bg-[#231A16] text-white'
+                      : 'bg-white border border-[#EAE0D2] text-[#6B5B53] hover:text-[#231A16]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            {isAdminKasirView && canDelete && onDeleteOrders && filtered.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#EAE0D2] bg-white text-xs font-semibold text-[#231A16] cursor-pointer whitespace-nowrap shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={allFilteredSelected}
+                    onChange={toggleSelectAllFiltered}
+                    className="w-3.5 h-3.5 accent-[#C26D1F] rounded cursor-pointer"
+                  />
+                  Pilih Semua ({filtered.length})
+                </label>
+
+                {selectedFilteredOrders.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openDeleteOrdersConfirm(
+                        `Hapus ${selectedFilteredOrders.length} Pesanan Terpilih?`,
+                        'Pesanan dan data pelacakan pembelinya akan dihapus permanen dari aplikasi.',
+                        selectedFilteredOrders
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Hapus Terpilih ({selectedFilteredOrders.length})
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    openDeleteOrdersConfirm(
+                      `Bersihkan ${filtered.length} Pesanan yang Tampil?`,
+                      'Semua pesanan pada filter aktif beserta tautan lacaknya akan dihapus dari aplikasi.',
+                      filtered
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-[#B91C1C] text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Bersihkan Simulasi ({filtered.length})
+                </button>
+              </div>
+            )}
+          </div>
+
+          {isAdminKasirView && (
+            <div className="bg-white border border-[#EAE0D2] rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center gap-1.5 rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] px-2.5 py-1.5">
+                  <Calendar className="w-3.5 h-3.5 text-[#9C5312] shrink-0" />
+                  <select
+                    value={timeFilter}
+                    onChange={(e) =>
+                      setTimeFilter(
+                        e.target.value as 'all' | 'today' | '7d' | '30d' | 'custom'
+                      )
+                    }
+                    aria-label="Filter waktu pesanan online"
+                    className="bg-transparent text-xs font-semibold text-[#231A16] outline-none cursor-pointer"
+                  >
+                    <option value="all">Semua Waktu</option>
+                    <option value="today">Hari Ini</option>
+                    <option value="7d">7 Hari Terakhir</option>
+                    <option value="30d">30 Hari Terakhir</option>
+                    <option value="custom">Rentang Tanggal</option>
+                  </select>
+                </div>
+
+                {timeFilter === 'custom' && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                    <input
+                      type="date"
+                      value={startDate}
+                      onChange={(e) => setStartDate(e.target.value)}
+                      aria-label="Dari tanggal pesanan"
+                      className="rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] px-2.5 py-1 text-xs text-[#231A16] outline-none focus:border-[#C26D1F]"
+                    />
+                    <span className="text-[#6B5B53]">s.d.</span>
+                    <input
+                      type="date"
+                      value={endDate}
+                      onChange={(e) => setEndDate(e.target.value)}
+                      aria-label="Sampai tanggal pesanan"
+                      className="rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] px-2.5 py-1 text-xs text-[#231A16] outline-none focus:border-[#C26D1F]"
+                    />
+                  </div>
+                )}
+
+                <div className="inline-flex items-center gap-1.5 rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] px-2.5 py-1.5">
+                  <span className="text-[11px] text-[#6B5B53]">Tampil:</span>
+                  <select
+                    value={pageLimit === 'all' ? 'all' : String(pageLimit)}
+                    onChange={(e) =>
+                      setPageLimit(e.target.value === 'all' ? 'all' : Number(e.target.value))
+                    }
+                    aria-label="Jumlah pesanan yang ditampilkan"
+                    className="bg-transparent text-xs font-semibold text-[#231A16] outline-none cursor-pointer tabular-nums"
+                  >
+                    <option value="10">10 pesanan</option>
+                    <option value="25">25 pesanan</option>
+                    <option value="50">50 pesanan</option>
+                    <option value="100">100 pesanan</option>
+                    <option value="all">Semua ({matchedByStatus.length})</option>
+                  </select>
+                </div>
+              </div>
+
+              <p className="text-xs text-[#6B5B53] tabular-nums">
+                Menampilkan {filtered.length} dari {matchedByStatus.length} pesanan
+              </p>
+            </div>
+          )}
+        </div>
+      )}
+
+      {isAdminKasirView && !showOrderLog ? (
+        <div className="bg-white border border-[#EAE0D2] rounded-2xl p-8 text-center space-y-2">
+          <p className="text-sm font-semibold text-[#231A16]">
+            Log Riwayat Pesanan Online Disembunyikan
+          </p>
+          <p className="text-xs text-[#6B5B53] tabular-nums">
+            Terdapat {matchedByStatus.length} pesanan pada filter aktif. Klik &ldquo;Tampilkan Log&rdquo; di kanan atas untuk melihat daftar pesanan.
+          </p>
+        </div>
+      ) : filtered.length === 0 ? (
         <div className="bg-white border border-[#EAE0D2] rounded-2xl p-10 text-center space-y-2">
           <p className="text-sm font-medium text-[#231A16]">
-            Belum ada pesanan pada kategori ini.
+            {isKasirOnly
+              ? 'Belum ada pesanan online aktif untuk hari ini.'
+              : 'Belum ada pesanan pada kategori & rentang waktu ini.'}
           </p>
           <p className="text-xs text-[#6B5B53]">
-            Bagikan tautan Katalog Online ke pelanggan. Pesanan baru akan langsung masuk di sini dan membunyikan lonceng notifikasi.
+            {isKasirOnly
+              ? 'Hanya pesanan aktif hari ini (Baru, Diproses, Siap) yang tampil untuk Kasir.'
+              : 'Bagikan tautan Katalog Online ke pelanggan. Pesanan baru akan langsung masuk di sini dan membunyikan lonceng notifikasi.'}
           </p>
         </div>
       ) : (
@@ -370,7 +598,7 @@ export function OnlineOrdersView({
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b border-[#F3ECE1] pb-3.5">
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2 text-xs">
-                      {canDelete && onDeleteOrders && (
+                      {canDelete && isAdminKasirView && onDeleteOrders && (
                         <input
                           type="checkbox"
                           checked={isSelected}
@@ -388,6 +616,15 @@ export function OnlineOrdersView({
                       <span className="text-[#6B5B53] tabular-nums">
                         {formatDateTime(order.createdAt)}
                       </span>
+                      {order.completedByName ? (
+                        <span className="inline-flex items-center gap-1 text-emerald-800 font-semibold">
+                          · <UserCheck className="w-3 h-3" /> Selesai oleh: {order.completedByName}
+                        </span>
+                      ) : order.updatedByName ? (
+                        <span className="text-[#6B5B53]">
+                          · Update: {order.updatedByName}
+                        </span>
+                      ) : null}
                     </div>
                     <h3 className="font-semibold text-base text-[#231A16]">
                       {order.customerName}{' '}
@@ -627,6 +864,7 @@ export function OnlineOrdersView({
                           paymentMethod: order.paymentMethod,
                           statusLabel: meta.label.toUpperCase(),
                           source: 'online',
+                          staffName: order.completedByName || order.updatedByName,
                         })
                       }
                       className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#EAE0D2] bg-white hover:bg-[#F7F1E7] text-[#231A16] text-xs font-semibold cursor-pointer"
@@ -634,7 +872,7 @@ export function OnlineOrdersView({
                       <Printer className="w-3.5 h-3.5" />
                       Struk
                     </button>
-                    {canDelete && onDeleteOrders && (
+                    {canDelete && isAdminKasirView && onDeleteOrders && (
                       <button
                         type="button"
                         disabled={isBusy}

@@ -43,11 +43,32 @@ import { StoreLogo } from '../components/StoreLogo';
 
 const APPS_SCRIPT_CODE = `function doPost(e) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var d = JSON.parse(e.postData.contents);
+
+  if (d.target === "bmhp") {
+    var bSheet = ss.getSheetByName("Riwayat BMHP") || ss.insertSheet("Riwayat BMHP");
+    if (bSheet.getLastRow() === 0) {
+      bSheet.appendRow(["ID Log", "Tanggal", "Nama Bahan / Kemasan", "Jenis", "Alasan", "Perubahan", "Satuan", "Stok Akhir", "Petugas", "Catatan"]);
+    }
+    var bLast = bSheet.getLastRow();
+    if (d.movementId && bLast > 1) {
+      var bIds = bSheet.getRange(2, 1, bLast - 1, 1).getValues();
+      for (var j = bIds.length - 1; j >= 0; j--) {
+        if (String(bIds[j][0]) === String(d.movementId)) {
+          return ContentService.createTextOutput(JSON.stringify({ ok: true, updated: true }))
+            .setMimeType(ContentService.MimeType.JSON);
+        }
+      }
+    }
+    bSheet.appendRow([d.movementId || "", d.date || "", d.bmhpName || "", d.bmhpType || "", d.reason || "", d.delta, d.unit || "", d.stockAfter, d.staffName || "", d.note || ""]);
+    return ContentService.createTextOutput(JSON.stringify({ ok: true }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+
   var sheet = ss.getSheetByName("Transaksi") || ss.insertSheet("Transaksi");
   if (sheet.getLastRow() === 0) {
-    sheet.appendRow(["No. Order", "Tanggal", "Sumber", "Pelanggan", "Rincian Item", "Metode", "Total (Rp)", "Estimasi Laba (Rp)", "Status"]);
+    sheet.appendRow(["No. Order", "Tanggal", "Sumber", "Pelanggan", "Rincian Item", "Metode", "Total (Rp)", "Estimasi Laba (Rp)", "Status", "Petugas / Kasir"]);
   }
-  var d = JSON.parse(e.postData.contents);
   var lastRow = sheet.getLastRow();
   if (d.orderNumber && lastRow > 1) {
     var ids = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
@@ -56,12 +77,15 @@ const APPS_SCRIPT_CODE = `function doPost(e) {
         var rowIdx = i + 2;
         sheet.getRange(rowIdx, 8).setValue(d.estimatedProfit);
         sheet.getRange(rowIdx, 9).setValue(d.status);
+        if (d.staffName) {
+          sheet.getRange(rowIdx, 10).setValue(d.staffName);
+        }
         return ContentService.createTextOutput(JSON.stringify({ ok: true, updated: true }))
           .setMimeType(ContentService.MimeType.JSON);
       }
     }
   }
-  sheet.appendRow([d.orderNumber, d.date, d.source, d.customerName, d.itemsSummary, d.paymentMethod, d.total, d.estimatedProfit, d.status]);
+  sheet.appendRow([d.orderNumber, d.date, d.source, d.customerName, d.itemsSummary, d.paymentMethod, d.total, d.estimatedProfit, d.status, d.staffName || ""]);
   return ContentService.createTextOutput(JSON.stringify({ ok: true }))
     .setMimeType(ContentService.MimeType.JSON);
 }`;
@@ -269,6 +293,7 @@ export function SettingsView({
   const [newZoneFee, setNewZoneFee] = useState(10000);
 
   // Pengaturan Privat
+  const [ownerName, setOwnerName] = useState(privateSettings.ownerName || '');
   const [defaultLowStock, setDefaultLowStock] = useState(privateSettings.defaultLowStock);
   const [soundEnabled, setSoundEnabled] = useState(privateSettings.soundEnabled);
   const [sheetsWebhookUrl, setSheetsWebhookUrl] = useState(privateSettings.sheetsWebhookUrl || '');
@@ -321,6 +346,7 @@ export function SettingsView({
   }, [publicConfig]);
 
   useEffect(() => {
+    setOwnerName(privateSettings.ownerName || '');
     setDefaultLowStock(privateSettings.defaultLowStock);
     setSoundEnabled(privateSettings.soundEnabled);
     setSheetsWebhookUrl(privateSettings.sheetsWebhookUrl || '');
@@ -496,6 +522,7 @@ export function SettingsView({
         },
         body: JSON.stringify({
           webhookUrl: url,
+          target: 'transaksi',
           row: {
             orderNumber: 'TEST-BUYANOOR-01',
             date: new Date().toLocaleString('id-ID'),
@@ -506,6 +533,7 @@ export function SettingsView({
             total: 15000,
             estimatedProfit: 6000,
             status: 'TES',
+            staffName: ownerName.trim() || 'Pemilik Toko',
           },
         }),
       });
@@ -574,6 +602,7 @@ export function SettingsView({
       };
 
       await onSaveSettings(pubPayload, {
+        ownerName: ownerName.trim(),
         defaultLowStock: Math.max(0, Number(defaultLowStock) || 0),
         soundEnabled,
         seededDemo: privateSettings.seededDemo,
@@ -692,7 +721,9 @@ export function SettingsView({
         <div className="divide-y divide-[#F3ECE1] border border-[#EAE0D2] rounded-xl overflow-hidden">
           <div className="px-4 py-3 bg-[#FDFBF7] flex items-center justify-between gap-3 text-xs">
             <div className="min-w-0">
-              <p className="font-semibold text-[#231A16] truncate">Pemilik Utama</p>
+              <p className="font-semibold text-[#231A16] truncate">
+                {ownerName.trim() ? `${ownerName.trim()} (Pemilik Utama)` : 'Pemilik Utama'}
+              </p>
               <p className="text-[#6B5B53] font-mono text-[11px] truncate">{OWNER_EMAIL}</p>
             </div>
             <span className="text-[11px] font-semibold text-[#9C5312] shrink-0">Admin</span>
@@ -771,6 +802,15 @@ export function SettingsView({
               <input required value={storeName} onChange={(e) => setStoreName(e.target.value)} className="w-full rounded-xl border border-[#E2D6C5] px-3.5 py-2.5 text-sm outline-none focus:border-[#C26D1F]" />
             </div>
             <div>
+              <label className="block text-xs font-medium text-[#6B5B53] mb-1">Nama Tampilan Pemilik (Admin)</label>
+              <input
+                value={ownerName}
+                onChange={(e) => setOwnerName(e.target.value)}
+                placeholder="Mis. Pak Yadi / Bunda Noor"
+                className="w-full rounded-xl border border-[#E2D6C5] px-3.5 py-2.5 text-sm outline-none focus:border-[#C26D1F]"
+              />
+            </div>
+            <div>
               <label className="block text-xs font-medium text-[#6B5B53] mb-1">Nomor WhatsApp Admin</label>
               <input required value={whatsappNumber} onChange={(e) => setWhatsappNumber(e.target.value)} placeholder="6281234567890" className="w-full rounded-xl border border-[#E2D6C5] px-3.5 py-2.5 text-sm tabular-nums outline-none focus:border-[#C26D1F]" />
             </div>
@@ -778,7 +818,7 @@ export function SettingsView({
               <label className="block text-xs font-medium text-[#6B5B53] mb-1">Instagram / Media Sosial</label>
               <input value={instagramHandle} onChange={(e) => setInstagramHandle(e.target.value)} placeholder="@buyanoor" className="w-full rounded-xl border border-[#E2D6C5] px-3.5 py-2.5 text-sm outline-none focus:border-[#C26D1F]" />
             </div>
-            <div>
+            <div className="sm:col-span-2">
               <label className="block text-xs font-medium text-[#6B5B53] mb-1">Default Batas Stok Menipis (pcs)</label>
               <input type="number" min={0} value={defaultLowStock} onChange={(e) => setDefaultLowStock(Number(e.target.value) || 0)} className="w-full rounded-xl border border-[#E2D6C5] px-3.5 py-2.5 text-sm tabular-nums outline-none focus:border-[#C26D1F]" />
             </div>
@@ -1246,7 +1286,7 @@ export function SettingsView({
             <div>
               <h4 className="font-semibold text-sm text-[#231A16]">Auto-Kirim Laporan ke Google Sheets</h4>
               <p className="text-xs text-[#6B5B53] mt-0.5">
-                Setiap transaksi lunas dari Admin, Admin Kasir, maupun Kasir otomatis tercatat ke Google Sheets. Pengaturan tersimpan permanen di Cloud (tidak hilang setelah Publish).
+                Setiap transaksi lunas (beserta nama petugas) masuk ke sheet <strong>Transaksi</strong> dan riwayat perubahan stok BMHP otomatis masuk ke sheet terpisah <strong>Riwayat BMHP</strong>. Pengaturan tersimpan permanen di Cloud.
               </p>
             </div>
           </div>
@@ -1440,8 +1480,9 @@ export function SettingsView({
               </div>
 
               <ol start={4} className="list-decimal pl-5 space-y-1">
-                <li>Klik <strong>Save → Deploy → New deployment → Web app</strong>.</li>
+                <li>Klik <strong>Save → Deploy → New deployment → Web app</strong> (atau jika memperbarui skrip lama: pilih <strong>Deploy → Manage deployments → Edit → Version: New version → Deploy</strong>).</li>
                 <li>Pilih <em>Execute as:</em> <strong>Me</strong> dan <em>Who has access:</em> <strong>Anyone</strong>.</li>
+                <li>Skrip otomatis membuat dua tab sheet terpisah: <strong>Transaksi</strong> (dengan kolom <em>Petugas / Kasir</em>) dan <strong>Riwayat BMHP</strong>.</li>
                 <li>Salin URL <code>/exec</code> ke kolom di atas, uji dengan <strong>Kirim Data Tes</strong>, aktifkan centang auto-kirim, lalu simpan.</li>
               </ol>
             </div>

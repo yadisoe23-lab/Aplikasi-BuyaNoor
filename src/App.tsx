@@ -46,7 +46,7 @@ import {
   testConnection,
 } from './lib/firebase';
 import { seedInitialStoreData } from './lib/seed';
-import { formatRp, playSoftChime, slugId } from './lib/format';
+import { formatRp, getLocalDateKey, playSoftChime, slugId } from './lib/format';
 import { DEFAULT_SHIPPING_ZONES, emailToKey } from './lib/shipping';
 import { BAKERY_ASSETS, getDefaultImageByCategory } from './data/assets';
 import {
@@ -119,6 +119,7 @@ const DEFAULT_PUBLIC_CONFIG: PublicStoreConfig = {
 };
 
 const DEFAULT_PRIVATE_SETTINGS: PrivateSettings = {
+  ownerName: '',
   defaultLowStock: 5,
   soundEnabled: true,
   seededDemo: false,
@@ -154,6 +155,7 @@ export default function App() {
   const [resolvedEmail, setResolvedEmail] = useState('');
   const [authErrorMsg, setAuthErrorMsg] = useState('');
   const [userRole, setUserRole] = useState<UserRole | null>(null);
+  const [teamMemberName, setTeamMemberName] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
 
   // Navigation
@@ -167,7 +169,7 @@ export default function App() {
   const [activeReceipt, setActiveReceipt] = useState<ReceiptData | null>(null);
   const [sheetDuplicateNotice, setSheetDuplicateNotice] = useState<{
     orderNumber: string;
-    source: 'POS' | 'Online';
+    source: 'POS' | 'Online' | 'Riwayat BMHP';
   } | null>(null);
   const [sessionReceipts, setSessionReceipts] = useState<ReceiptData[]>([]);
   const [seeding, setSeeding] = useState(false);
@@ -182,6 +184,7 @@ export default function App() {
   const [costs, setCosts] = useState<Record<string, ProductCost>>({});
   const [bmhpItems, setBmhpItems] = useState<BmhpItem[]>([]);
   const [bmhpMovements, setBmhpMovements] = useState<BmhpMovement[]>([]);
+  const [bmhpLimit, setBmhpLimit] = useState(100);
   const [orders, setOrders] = useState<OnlineOrder[]>([]);
   const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
   const [txLimit, setTxLimit] = useState(100);
@@ -197,10 +200,21 @@ export default function App() {
   const initialOrdersLoadedRef = useRef(false);
   const knownPendingIdsRef = useRef<Set<string>>(new Set());
   const backfillingTxIdsRef = useRef<Set<string>>(new Set());
+  const orderActionLockRef = useRef<Set<string>>(new Set());
 
   const isAdmin = userRole === 'admin';
   const isAdminKasir = userRole === 'admin' || userRole === 'admin_kasir';
   const isStaff = userRole !== null;
+
+  const activeUserEmail = (resolvedEmail || user?.email || '').trim().toLowerCase();
+  const activeUserName =
+    userRole === 'admin'
+      ? (privateSettings.ownerName || '').trim() ||
+        user?.displayName?.trim() ||
+        'Pemilik Toko'
+      : teamMemberName.trim() ||
+        user?.displayName?.trim() ||
+        (activeUserEmail ? activeUserEmail.split('@')[0] : 'Petugas');
 
   // Listen to global Maps quota-exceeded event
   useEffect(() => {
@@ -218,6 +232,7 @@ export default function App() {
       if (!u) {
         setResolvedEmail('');
         setUserRole(null);
+        setTeamMemberName('');
         setAuthReady(true);
         return;
       }
@@ -227,6 +242,7 @@ export default function App() {
 
       if (!info.email || !info.isVerified) {
         setUserRole(null);
+        setTeamMemberName('');
         setAuthErrorMsg(
           !info.email
             ? 'missing_email'
@@ -237,6 +253,7 @@ export default function App() {
       }
 
       if (info.email === OWNER_EMAIL.toLowerCase()) {
+        setTeamMemberName('');
         setUserRole('admin');
         setAuthReady(true);
         return;
@@ -245,6 +262,7 @@ export default function App() {
       try {
         const adminDoc = await getDoc(doc(db, 'admins', u.uid));
         if (adminDoc.exists()) {
+          setTeamMemberName('');
           setUserRole('admin');
           setAuthReady(true);
           return;
@@ -254,6 +272,7 @@ export default function App() {
         if (memberDoc.exists()) {
           const d = memberDoc.data() as Omit<TeamMember, 'id'>;
           if (d.isActive && (d.role === 'admin_kasir' || d.role === 'kasir')) {
+            setTeamMemberName((d.name || '').trim());
             setUserRole(d.role);
             if (d.role === 'kasir') {
               setActiveTab('pos');
@@ -265,10 +284,12 @@ export default function App() {
             setAuthErrorMsg('inactive_member');
           }
         }
+        setTeamMemberName('');
         setUserRole(null);
       } catch (err) {
         console.error('Gagal memeriksa peran tim:', err);
         setAuthErrorMsg('lookup_failed');
+        setTeamMemberName('');
         setUserRole(null);
       } finally {
         setAuthReady(true);
@@ -276,6 +297,44 @@ export default function App() {
     });
     return unsub;
   }, []);
+
+  // Kasir daily POS receipt persistence in localStorage (auto-resets at midnight / next day)
+  useEffect(() => {
+    if (!authReady || userRole !== 'kasir' || !activeUserEmail) {
+      setSessionReceipts([]);
+      return;
+    }
+
+    const storageKey = `buyanoor_kasir_daily_receipts_${emailToKey(activeUserEmail)}`;
+
+    const syncDailyReceipts = () => {
+      const todayKey = getLocalDateKey();
+      try {
+        const raw = localStorage.getItem(storageKey);
+        if (!raw) {
+          setSessionReceipts([]);
+          return;
+        }
+        const parsed = JSON.parse(raw) as { dateKey?: string; receipts?: ReceiptData[] };
+        if (parsed.dateKey === todayKey && Array.isArray(parsed.receipts)) {
+          setSessionReceipts(parsed.receipts);
+        } else {
+          localStorage.removeItem(storageKey);
+          setSessionReceipts([]);
+        }
+      } catch {
+        setSessionReceipts([]);
+      }
+    };
+
+    syncDailyReceipts();
+    const timer = window.setInterval(syncDailyReceipts, 60_000);
+    window.addEventListener('focus', syncDailyReceipts);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', syncDailyReceipts);
+    };
+  }, [authReady, userRole, activeUserEmail]);
 
   // Keep activeTab strictly within allowed tabs for the current role
   useEffect(() => {
@@ -503,21 +562,6 @@ export default function App() {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'bmhpMovements'), orderBy('createdAt', 'desc'), limit(30)),
-        (snap) => {
-          setBmhpMovements(
-            snap.docs.map((d) => ({
-              id: d.id,
-              ...(d.data() as Omit<BmhpMovement, 'id'>),
-            }))
-          );
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'bmhpMovements')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
         doc(db, 'hppDrafts', 'active'),
         (snap) => {
           if (snap.exists()) {
@@ -534,6 +578,27 @@ export default function App() {
       unsubs.forEach((fn) => fn());
     };
   }, [authReady, isAdminKasir]);
+
+  // BMHP movements listener with dynamic Cloud pagination limit
+  useEffect(() => {
+    if (!authReady || !isAdminKasir) {
+      setBmhpMovements([]);
+      return;
+    }
+
+    return onSnapshot(
+      query(collection(db, 'bmhpMovements'), orderBy('createdAt', 'desc'), limit(bmhpLimit)),
+      (snap) => {
+        setBmhpMovements(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<BmhpMovement, 'id'>),
+          }))
+        );
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'bmhpMovements')
+    );
+  }, [authReady, isAdminKasir, bmhpLimit]);
 
   // Transactions listener with dynamic Cloud pagination limit
   useEffect(() => {
@@ -606,6 +671,7 @@ export default function App() {
             const nextUrl = (d.sheetsWebhookUrl || '').trim();
             const nextAuto = Boolean(d.sheetsAutoSync);
             setPrivateSettings({
+              ownerName: typeof d.ownerName === 'string' ? d.ownerName : '',
               defaultLowStock: d.defaultLowStock ?? 5,
               soundEnabled: d.soundEnabled ?? true,
               seededDemo: d.seededDemo ?? false,
@@ -857,6 +923,13 @@ export default function App() {
       });
 
       const bmhpAlerts: Array<{ item: BmhpItem; remaining: number }> = [];
+      const createdBmhpMovements: Array<{
+        movId: string;
+        item: BmhpItem;
+        delta: number;
+        remaining: number;
+        note: string;
+      }> = [];
 
       if (payload.deductBmhp) {
         const usedRows = [...payload.ingredients, ...payload.packing].filter(
@@ -872,6 +945,8 @@ export default function App() {
           const bmhp = bmhpItems.find((b) => b.id === bmhpId);
           if (!bmhp) continue;
           const remaining = Math.max(0, bmhp.stock - used);
+          const movId = slugId('mov');
+          const movNote = `Batch ${payload.name} (${payload.yieldQty} pcs)`;
           batch.update(doc(db, 'bmhpItems', bmhpId), {
             name: bmhp.name,
             type: bmhp.type,
@@ -882,14 +957,21 @@ export default function App() {
             supplier: bmhp.supplier,
             updatedAt: serverTimestamp(),
           });
-          batch.set(doc(db, 'bmhpMovements', slugId('mov')), {
+          batch.set(doc(db, 'bmhpMovements', movId), {
             bmhpId,
             bmhpName: bmhp.name,
             delta: -used,
             unit: bmhp.unit,
             reason: 'produksi',
-            note: `Batch ${payload.name} (${payload.yieldQty} pcs)`,
+            note: movNote,
             createdAt: serverTimestamp(),
+          });
+          createdBmhpMovements.push({
+            movId,
+            item: bmhp,
+            delta: -used,
+            remaining,
+            note: movNote,
           });
           if (remaining <= bmhp.minStock) {
             bmhpAlerts.push({ item: bmhp, remaining });
@@ -898,6 +980,21 @@ export default function App() {
       }
 
       await batch.commit();
+
+      for (const m of createdBmhpMovements) {
+        void syncBmhpMovementToSheets({
+          movementId: m.movId,
+          bmhpName: m.item.name,
+          bmhpType: m.item.type,
+          reason: 'produksi',
+          delta: m.delta,
+          unit: m.item.unit,
+          stockAfter: m.remaining,
+          note: m.note,
+          staffName: activeUserName,
+          silent: true,
+        });
+      }
 
       for (const a of bmhpAlerts) {
         await pushStockNotification({
@@ -1198,6 +1295,7 @@ export default function App() {
     note: string;
   }) => {
     const nextStock = Math.max(0, payload.item.stock + payload.delta);
+    const movId = slugId('mov');
     try {
       const batch = writeBatch(db);
       batch.update(doc(db, 'bmhpItems', payload.item.id), {
@@ -1210,7 +1308,7 @@ export default function App() {
         supplier: payload.item.supplier,
         updatedAt: serverTimestamp(),
       });
-      batch.set(doc(db, 'bmhpMovements', slugId('mov')), {
+      batch.set(doc(db, 'bmhpMovements', movId), {
         bmhpId: payload.item.id,
         bmhpName: payload.item.name,
         delta: payload.delta,
@@ -1220,6 +1318,19 @@ export default function App() {
         createdAt: serverTimestamp(),
       });
       await batch.commit();
+
+      void syncBmhpMovementToSheets({
+        movementId: movId,
+        bmhpName: payload.item.name,
+        bmhpType: payload.item.type,
+        reason: payload.reason,
+        delta: payload.delta,
+        unit: payload.item.unit,
+        stockAfter: nextStock,
+        note: payload.note,
+        staffName: activeUserName,
+        silent: true,
+      });
 
       if (nextStock <= payload.item.minStock) {
         await pushStockNotification({
@@ -1251,9 +1362,11 @@ export default function App() {
     items: OrderItem[];
     total: number;
     paymentMethod: PaymentMethod;
+    submissionKey?: string;
   }): Promise<ReceiptData | null> => {
     const orderNumber = `BN-POS-${String(Date.now()).slice(-6)}`;
-    const txId = slugId('tx');
+    const cleanKey = (payload.submissionKey || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    const txId = cleanKey ? `tx_${cleanKey}` : slugId('tx');
     try {
       let estProfit = 0;
       const lowAlerts: Array<{ prod: PublicProduct; nextStock: number }> = [];
@@ -1263,25 +1376,58 @@ export default function App() {
           payload.items.map((item) => tx.get(doc(db, 'publicProducts', item.productId)))
         );
 
+        const stockErrors: string[] = [];
+        const updates: Array<{
+          productId: string;
+          nextStock: number;
+          nextSold: number;
+          prod: PublicProduct;
+        }> = [];
+
         prodSnaps.forEach((snap, idx) => {
           const item = payload.items[idx];
-          if (!snap.exists()) return;
+          if (!snap.exists()) {
+            stockErrors.push(`"${item.name}" sudah dihapus dari katalog.`);
+            return;
+          }
           const data = snap.data() as Omit<PublicProduct, 'id'>;
-          const nextStock = Math.max(0, (data.stock || 0) - item.qty);
+          const liveStock = data.stock || 0;
+          if (liveStock < item.qty) {
+            stockErrors.push(
+              `${data.name} (sisa stok terbaru: ${liveStock} pcs, diminta: ${item.qty} pcs)`
+            );
+            return;
+          }
+
+          const nextStock = liveStock - item.qty;
           const nextSold = (data.sold || 0) + item.qty;
           if (isAdminKasir) {
             const hpp = costs[item.productId]?.hpp ?? Math.round(item.price * 0.6);
             estProfit += (item.price - hpp) * item.qty;
           }
 
-          tx.update(doc(db, 'publicProducts', item.productId), {
-            stock: nextStock,
-            sold: nextSold,
+          updates.push({
+            productId: item.productId,
+            nextStock,
+            nextSold,
+            prod: { id: item.productId, ...data },
+          });
+        });
+
+        if (stockErrors.length > 0) {
+          throw new Error(
+            `STOCK_CONFLICT:Transaksi dibatalkan karena stok berubah di kasir/pesanan lain: ${stockErrors.join('; ')}.`
+          );
+        }
+
+        updates.forEach((u) => {
+          tx.update(doc(db, 'publicProducts', u.productId), {
+            stock: u.nextStock,
+            sold: u.nextSold,
             updatedAt: serverTimestamp(),
           });
-
-          if (nextStock <= data.lowStockThreshold) {
-            lowAlerts.push({ prod: { id: item.productId, ...data }, nextStock });
+          if (u.nextStock <= u.prod.lowStockThreshold) {
+            lowAlerts.push({ prod: u.prod, nextStock: u.nextStock });
           }
         });
 
@@ -1294,6 +1440,9 @@ export default function App() {
           estimatedProfit: isAdminKasir ? Math.round(estProfit) : 0,
           profitPending: !isAdminKasir,
           paymentMethod: payload.paymentMethod,
+          staffName: activeUserName,
+          staffEmail: activeUserEmail,
+          staffRole: userRole || 'kasir',
           createdAt: serverTimestamp(),
         });
       });
@@ -1316,6 +1465,7 @@ export default function App() {
         paymentMethod: payload.paymentMethod,
         total: payload.total,
         estimatedProfit: isAdminKasir ? Math.round(estProfit) : 0,
+        staffName: activeUserName,
         computeProfitOnServer: !isAdminKasir,
       });
 
@@ -1328,11 +1478,32 @@ export default function App() {
         paymentMethod: payload.paymentMethod,
         statusLabel: 'LUNAS',
         source: 'pos',
+        staffName: activeUserName,
       };
-      setSessionReceipts((prev) => [receipt, ...prev].slice(0, 15));
+      setSessionReceipts((prev) => {
+        const next = [receipt, ...prev].slice(0, userRole === 'kasir' ? 100 : 15);
+        if (userRole === 'kasir' && activeUserEmail) {
+          try {
+            localStorage.setItem(
+              `buyanoor_kasir_daily_receipts_${emailToKey(activeUserEmail)}`,
+              JSON.stringify({
+                dateKey: getLocalDateKey(),
+                receipts: next,
+              })
+            );
+          } catch {
+            // Abaikan error penyimpanan lokal
+          }
+        }
+        return next;
+      });
       showToast(`Transaksi #${orderNumber} lunas! Stok otomatis terpotong.`);
       return receipt;
     } catch (err) {
+      if (err instanceof Error && err.message.startsWith('STOCK_CONFLICT:')) {
+        showToast(err.message.replace('STOCK_CONFLICT:', ''), 'error');
+        return null;
+      }
       handleFirestoreError(err, OperationType.WRITE, 'transactions');
       return null;
     }
@@ -1347,6 +1518,7 @@ export default function App() {
       paymentMethod: PaymentMethod;
       total: number;
       estimatedProfit: number;
+      staffName?: string;
       date?: string;
       mode?: 'append' | 'update_profit';
       computeProfitOnServer?: boolean;
@@ -1410,6 +1582,7 @@ export default function App() {
           },
           body: JSON.stringify({
             webhookUrl,
+            target: 'transaksi',
             mode: txPayload.mode ?? 'append',
             computeProfitOnServer: Boolean(txPayload.computeProfitOnServer),
             items: txPayload.items.map((i) => ({
@@ -1427,6 +1600,7 @@ export default function App() {
               total: txPayload.total,
               estimatedProfit: txPayload.estimatedProfit,
               status: 'LUNAS',
+              staffName: txPayload.staffName || '',
             },
           }),
         });
@@ -1472,6 +1646,158 @@ export default function App() {
     ]
   );
 
+  const syncBmhpMovementToSheets = useCallback(
+    async (bmhpPayload: {
+      movementId: string;
+      bmhpName: string;
+      bmhpType?: BmhpType;
+      reason: BmhpReason;
+      delta: number;
+      unit: string;
+      stockAfter?: number;
+      note: string;
+      staffName?: string;
+      date?: string;
+      force?: boolean;
+      silent?: boolean;
+    }): Promise<{ ok: boolean; updated: boolean }> => {
+      if (!isAdminKasir) return { ok: false, updated: false };
+      let webhookUrl = (
+        staffSheetsConfig.sheetsWebhookUrl ||
+        privateSettings.sheetsWebhookUrl ||
+        ''
+      ).trim();
+      let autoSync = Boolean(
+        staffSheetsConfig.sheetsAutoSync || privateSettings.sheetsAutoSync
+      );
+
+      if (!webhookUrl || !autoSync) {
+        try {
+          const staffSnap = await getDoc(doc(db, 'staffIntegrations', 'sheets'));
+          if (staffSnap.exists()) {
+            const d = staffSnap.data() as Partial<StaffSheetsConfig>;
+            if (d.sheetsWebhookUrl) webhookUrl = d.sheetsWebhookUrl.trim();
+            if (typeof d.sheetsAutoSync === 'boolean') autoSync = d.sheetsAutoSync;
+          }
+          if (!webhookUrl && isAdmin) {
+            const privSnap = await getDoc(doc(db, 'privateSettings', 'default'));
+            if (privSnap.exists()) {
+              const p = privSnap.data() as Partial<PrivateSettings>;
+              if (p.sheetsWebhookUrl) webhookUrl = p.sheetsWebhookUrl.trim();
+              if (typeof p.sheetsAutoSync === 'boolean') autoSync = p.sheetsAutoSync;
+            }
+          }
+        } catch {
+          // Abaikan bila gagal fallback
+        }
+      }
+
+      if (!webhookUrl) {
+        if (bmhpPayload.force && !bmhpPayload.silent) {
+          showToast(
+            'URL Google Sheets belum diisi. Simpan URL Web App di menu Pengaturan terlebih dahulu.',
+            'info'
+          );
+        }
+        return { ok: false, updated: false };
+      }
+
+      if (!bmhpPayload.force && !autoSync) {
+        return { ok: false, updated: false };
+      }
+
+      try {
+        const token = auth.currentUser ? await auth.currentUser.getIdToken() : '';
+        const res = await fetch('/api/sheets/sync', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({
+            webhookUrl,
+            target: 'bmhp',
+            bmhpRow: {
+              movementId: bmhpPayload.movementId,
+              date: bmhpPayload.date || new Date().toLocaleString('id-ID'),
+              bmhpName: bmhpPayload.bmhpName,
+              bmhpType: bmhpPayload.bmhpType === 'kemasan' ? 'Kemasan' : 'Bahan Baku',
+              reason:
+                bmhpPayload.reason === 'restock'
+                  ? 'Restock'
+                  : bmhpPayload.reason === 'produksi'
+                    ? 'Produksi'
+                    : 'Koreksi',
+              delta: bmhpPayload.delta,
+              unit: bmhpPayload.unit,
+              stockAfter: bmhpPayload.stockAfter,
+              note: bmhpPayload.note,
+              staffName: bmhpPayload.staffName || activeUserName,
+            },
+          }),
+        });
+        if (!res.ok) {
+          if (!bmhpPayload.silent) {
+            showToast('Gagal mengirim riwayat BMHP ke Google Sheets.', 'info');
+          }
+          return { ok: false, updated: false };
+        }
+        const json = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          updated?: boolean;
+        };
+        const isUpdated = Boolean(json?.updated);
+        if (isUpdated && !bmhpPayload.silent) {
+          setSheetDuplicateNotice({
+            orderNumber: bmhpPayload.movementId,
+            source: 'Riwayat BMHP',
+          });
+        }
+        return { ok: true, updated: isUpdated };
+      } catch {
+        if (!bmhpPayload.silent) {
+          showToast('Sinkronisasi Riwayat BMHP ke Google Sheets sedang terganggu.', 'info');
+        }
+        return { ok: false, updated: false };
+      }
+    },
+    [
+      activeUserName,
+      isAdmin,
+      isAdminKasir,
+      privateSettings.sheetsAutoSync,
+      privateSettings.sheetsWebhookUrl,
+      showToast,
+      staffSheetsConfig.sheetsAutoSync,
+      staffSheetsConfig.sheetsWebhookUrl,
+    ]
+  );
+
+  const handleManualSyncBmhpToSheets = async (
+    m: BmhpMovement,
+    options?: { silent?: boolean }
+  ): Promise<{ ok: boolean; updated: boolean }> => {
+    const matchedItem = bmhpItems.find((b) => b.id === m.bmhpId);
+    const res = await syncBmhpMovementToSheets({
+      movementId: m.id,
+      bmhpName: m.bmhpName,
+      bmhpType: matchedItem?.type,
+      reason: m.reason,
+      delta: m.delta,
+      unit: m.unit,
+      stockAfter: matchedItem?.stock,
+      note: m.note,
+      staffName: activeUserName,
+      date: m.createdAt?.toDate ? m.createdAt.toDate().toLocaleString('id-ID') : undefined,
+      force: true,
+      silent: options?.silent,
+    });
+    if (res.ok && !res.updated && !options?.silent) {
+      showToast(`Log BMHP "${m.bmhpName}" berhasil dikirim ke sheet Riwayat BMHP!`);
+    }
+    return res;
+  };
+
   // Auto-backfill profitPending transactions whenever Admin / Admin Kasir opens the panel
   useEffect(() => {
     if (!authReady || !isAdminKasir) return;
@@ -1504,6 +1830,7 @@ export default function App() {
             paymentMethod: t.paymentMethod,
             total: t.total,
             estimatedProfit: calcProfit,
+            staffName: t.staffName || '',
             date: t.createdAt?.toDate ? t.createdAt.toDate().toLocaleString('id-ID') : undefined,
             mode: 'update_profit',
             silent: true,
@@ -1648,8 +1975,11 @@ export default function App() {
     }
   };
 
-  // Handlers: Staff Update Online Order Status (including stock restoration on cancel & safe tracking sync)
+  // Handlers: Staff Update Online Order Status (including concurrency lock, staff attribution & stock restoration)
   const handleUpdateOrderStatus = async (order: OnlineOrder, nextStatus: OrderStatus) => {
+    if (orderActionLockRef.current.has(order.id)) return;
+    orderActionLockRef.current.add(order.id);
+
     try {
       const lowAlerts: Array<{ prod: PublicProduct; nextStock: number }> = [];
       let completedProfit = 0;
@@ -1659,19 +1989,61 @@ export default function App() {
       await runTransaction(db, async (tx) => {
         const orderRef = doc(db, 'orders', order.id);
         const orderSnap = await tx.get(orderRef);
-        const liveOrderData = orderSnap.exists()
-          ? (orderSnap.data() as Partial<OnlineOrder>)
-          : undefined;
-        const currentStatus = (liveOrderData?.status ?? order.status) as OrderStatus;
+        if (!orderSnap.exists()) {
+          throw new Error(
+            `ORDER_CONFLICT:Pesanan #${order.orderNumber} tidak ditemukan atau sudah dihapus.`
+          );
+        }
+
+        const liveOrderData = orderSnap.data() as Partial<OnlineOrder>;
+        const currentStatus = (liveOrderData.status ?? order.status) as OrderStatus;
+
+        if (currentStatus === 'completed') {
+          const byWho =
+            liveOrderData.completedByName || liveOrderData.updatedByName || 'petugas lain';
+          throw new Error(
+            `ORDER_CONFLICT:Pesanan #${order.orderNumber} sudah diselesaikan oleh ${byWho}.`
+          );
+        }
+        if (currentStatus === 'cancelled') {
+          const byWho = liveOrderData.updatedByName || 'petugas lain';
+          throw new Error(
+            `ORDER_CONFLICT:Pesanan #${order.orderNumber} sudah dibatalkan oleh ${byWho}.`
+          );
+        }
+        if (currentStatus === nextStatus) {
+          const byWho = liveOrderData.updatedByName || 'petugas lain';
+          throw new Error(
+            `ORDER_CONFLICT:Status pesanan #${order.orderNumber} baru saja diperbarui oleh ${byWho}.`
+          );
+        }
+
+        const isValidTransition =
+          (nextStatus === 'processing' && currentStatus === 'pending') ||
+          (nextStatus === 'ready' && currentStatus === 'processing') ||
+          (nextStatus === 'completed' &&
+            (currentStatus === 'processing' || currentStatus === 'ready')) ||
+          (nextStatus === 'cancelled' &&
+            (currentStatus === 'pending' ||
+              currentStatus === 'processing' ||
+              currentStatus === 'ready'));
+
+        if (!isValidTransition) {
+          const byWho = liveOrderData.updatedByName || 'petugas lain';
+          throw new Error(
+            `ORDER_CONFLICT:Status pesanan #${order.orderNumber} sudah diubah menjadi "${currentStatus}" oleh ${byWho}.`
+          );
+        }
+
         const currentStockDeducted = Boolean(
-          liveOrderData?.stockDeducted ?? order.stockDeducted
+          liveOrderData.stockDeducted ?? order.stockDeducted
         );
 
         const shouldDeduct =
           !currentStockDeducted &&
           (nextStatus === 'processing' || nextStatus === 'ready' || nextStatus === 'completed');
         const shouldRestore = currentStockDeducted && nextStatus === 'cancelled';
-        const shouldRecordTx = nextStatus === 'completed' && currentStatus !== 'completed';
+        const shouldRecordTx = nextStatus === 'completed';
 
         const trackingRef = doc(db, 'publicOrderTracking', order.orderNumber);
         const trackingSnap = await tx.get(trackingRef);
@@ -1732,16 +2104,27 @@ export default function App() {
             estimatedProfit: completedProfit,
             profitPending: !isAdminKasir,
             paymentMethod: order.paymentMethod,
+            staffName: activeUserName,
+            staffEmail: activeUserEmail,
+            staffRole: userRole || 'kasir',
             createdAt: serverTimestamp(),
           });
           txRecorded = true;
         }
 
-        tx.update(orderRef, {
+        const orderUpdatePayload: Record<string, unknown> = {
           status: nextStatus,
           stockDeducted: shouldRestore ? false : currentStockDeducted || shouldDeduct,
+          updatedByName: activeUserName,
+          updatedByEmail: activeUserEmail,
           updatedAt: serverTimestamp(),
-        });
+        };
+        if (nextStatus === 'completed') {
+          orderUpdatePayload.completedByName = activeUserName;
+          orderUpdatePayload.completedByEmail = activeUserEmail;
+          orderUpdatePayload.completedByRole = userRole || 'kasir';
+        }
+        tx.update(orderRef, orderUpdatePayload);
 
         if (trackingSnap.exists()) {
           tx.update(trackingRef, {
@@ -1787,6 +2170,7 @@ export default function App() {
           paymentMethod: order.paymentMethod,
           total: order.total,
           estimatedProfit: completedProfit,
+          staffName: activeUserName,
           computeProfitOnServer: !isAdminKasir,
         });
       }
@@ -1794,10 +2178,18 @@ export default function App() {
       showToast(
         stockRestored
           ? `Pesanan #${order.orderNumber} dibatalkan & stok produk dikembalikan otomatis.`
-          : `Status pesanan #${order.orderNumber} diperbarui.`
+          : nextStatus === 'completed'
+            ? `Pesanan #${order.orderNumber} selesai & dicatat atas nama ${activeUserName}.`
+            : `Status pesanan #${order.orderNumber} diperbarui.`
       );
     } catch (err) {
+      if (err instanceof Error && err.message.startsWith('ORDER_CONFLICT:')) {
+        showToast(err.message.replace('ORDER_CONFLICT:', ''), 'info');
+        return;
+      }
       handleFirestoreError(err, OperationType.UPDATE, `orders/${order.id}`);
+    } finally {
+      orderActionLockRef.current.delete(order.id);
     }
   };
 
@@ -1817,6 +2209,7 @@ export default function App() {
       paymentMethod: order.paymentMethod,
       total: order.total,
       estimatedProfit: isAdminKasir ? Math.round(estProfit) : 0,
+      staffName: order.completedByName || order.updatedByName || '',
       date: order.createdAt?.toDate ? order.createdAt.toDate().toLocaleString('id-ID') : undefined,
       computeProfitOnServer: !isAdminKasir,
       force: true,
@@ -1844,6 +2237,7 @@ export default function App() {
       paymentMethod: t.paymentMethod,
       total: t.total,
       estimatedProfit: calcProfit,
+      staffName: t.staffName || '',
       date: t.createdAt?.toDate ? t.createdAt.toDate().toLocaleString('id-ID') : undefined,
       force: true,
     });
@@ -2267,7 +2661,10 @@ export default function App() {
               <span className="block font-display text-lg font-bold text-[#231A16] truncate leading-tight">
                 {publicConfig.storeName}
               </span>
-              <span className="block text-[11px] font-medium text-[#9C5312] truncate">
+              <span className="block text-[11px] font-semibold text-[#231A16] truncate mt-0.5">
+                {activeUserName}
+              </span>
+              <span className="block text-[10px] font-medium text-[#9C5312] truncate">
                 {ROLE_LABEL[userRole]}
               </span>
             </div>
@@ -2319,7 +2716,7 @@ export default function App() {
               className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[#6B5B53] hover:text-[#B91C1C] hover:bg-rose-50 transition-colors cursor-pointer"
             >
               <LogOut className="w-4 h-4 shrink-0" />
-              <span className="truncate">Keluar ({(resolvedEmail || user.email || 'Akun').split('@')[0]})</span>
+              <span className="truncate">Keluar ({activeUserName})</span>
             </button>
           </div>
         </aside>
@@ -2336,11 +2733,11 @@ export default function App() {
                   className="w-8 h-8 rounded-lg"
                 />
                 <div className="min-w-0">
-                  <span className="block font-display text-base font-bold text-[#231A16] whitespace-nowrap leading-tight">
+                  <span className="block font-display text-base font-bold text-[#231A16] truncate leading-tight">
                     {publicConfig.storeName}
                   </span>
-                  <span className="block text-[10px] font-medium text-[#9C5312]">
-                    {ROLE_LABEL[userRole]}
+                  <span className="block text-[10px] font-medium text-[#9C5312] truncate">
+                    {activeUserName} · {ROLE_LABEL[userRole]}
                   </span>
                 </div>
               </div>
@@ -2351,6 +2748,11 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-2.5 shrink-0">
+              <span className="hidden md:landscape:inline-flex lg:inline-flex items-center gap-1.5 text-xs text-[#6B5B53] whitespace-nowrap pr-1">
+                <strong className="font-semibold text-[#231A16]">{activeUserName}</strong>
+                <span aria-hidden="true">·</span>
+                <span className="text-[#9C5312] font-medium">{ROLE_LABEL[userRole]}</span>
+              </span>
               <button
                 type="button"
                 onClick={() => switchMode('storefront')}
@@ -2454,6 +2856,10 @@ export default function App() {
                 costs={costs}
                 bmhpItems={bmhpItems}
                 bmhpMovements={bmhpMovements}
+                bmhpLimit={bmhpLimit}
+                isAdminKasir={isAdminKasir}
+                onLoadMoreBmhpMovements={() => setBmhpLimit((prev) => prev + 100)}
+                onSyncBmhpToSheets={handleManualSyncBmhpToSheets}
                 onAddCategory={handleAddCategory}
                 onDeleteCategory={handleDeleteCategory}
                 onAddProduct={handleAddProduct}
@@ -2489,6 +2895,7 @@ export default function App() {
               <OnlineOrdersView
                 orders={orders}
                 storeConfig={publicConfig}
+                userRole={userRole}
                 canDelete={isAdminKasir}
                 onUpdateStatus={handleUpdateOrderStatus}
                 onUpdateShippingFee={handleUpdateOrderShippingFee}
@@ -2549,7 +2956,9 @@ export default function App() {
                 <div>
                   <p className="text-xs font-semibold text-amber-800">Pemberitahuan Google Sheets</p>
                   <h3 className="font-semibold text-base text-[#231A16]">
-                    Kode Transaksi Sudah Tersedia
+                    {sheetDuplicateNotice.source === 'Riwayat BMHP'
+                      ? 'Kode Log BMHP Sudah Tersedia'
+                      : 'Kode Transaksi Sudah Tersedia'}
                   </h3>
                 </div>
               </div>
@@ -2565,15 +2974,20 @@ export default function App() {
 
             <div className="bg-[#FDFBF7] border border-[#EAE0D2] rounded-xl p-3.5 space-y-1.5 text-xs text-[#4A3D36]">
               <p>
-                Kode transaksi{' '}
+                {sheetDuplicateNotice.source === 'Riwayat BMHP' ? 'Kode log' : 'Kode transaksi'}{' '}
                 <span className="font-mono font-bold text-[#231A16]">
                   #{sheetDuplicateNotice.orderNumber}
                 </span>{' '}
                 ({sheetDuplicateNotice.source}) sudah terdaftar di sheet{' '}
-                <strong>Transaksi</strong> Google Sheets Anda.
+                <strong>
+                  {sheetDuplicateNotice.source === 'Riwayat BMHP' ? 'Riwayat BMHP' : 'Transaksi'}
+                </strong>{' '}
+                Google Sheets Anda.
               </p>
               <p className="text-[#6B5B53]">
-                Untuk mencegah baris ganda, sistem tidak menambahkan baris baru dan memperbarui nilai estimasi laba serta status pada baris yang sudah ada.
+                {sheetDuplicateNotice.source === 'Riwayat BMHP'
+                  ? 'Untuk mencegah baris ganda, sistem tidak menambahkan baris baru di sheet Riwayat BMHP.'
+                  : 'Untuk mencegah baris ganda, sistem tidak menambahkan baris baru dan memperbarui nilai estimasi laba serta status pada baris yang sudah ada.'}
               </p>
             </div>
 

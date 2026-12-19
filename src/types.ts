@@ -135,6 +135,11 @@ export interface OnlineOrder {
   paymentMethod: OnlinePaymentMethod | 'cod';
   status: OrderStatus;
   stockDeducted: boolean;
+  updatedByName?: string;
+  updatedByEmail?: string;
+  completedByName?: string;
+  completedByEmail?: string;
+  completedByRole?: UserRole;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -149,6 +154,9 @@ export interface TransactionRecord {
   estimatedProfit: number;
   profitPending?: boolean;
   paymentMethod: PaymentMethod;
+  staffName?: string;
+  staffEmail?: string;
+  staffRole?: UserRole;
   createdAt?: Timestamp | null;
 }
 
@@ -206,6 +214,7 @@ export interface PublicStoreConfig {
 }
 
 export interface PrivateSettings {
+  ownerName?: string;
   defaultLowStock: number;
   soundEnabled: boolean;
   seededDemo: boolean;
@@ -247,6 +256,7 @@ export interface ReceiptData {
   paymentMethod: PaymentMethod;
   statusLabel: string;
   source?: 'pos' | 'online';
+  staffName?: string;
 }
 
 export interface StaffSheetsConfig {

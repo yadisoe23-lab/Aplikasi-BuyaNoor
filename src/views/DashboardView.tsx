@@ -29,6 +29,7 @@ import {
   EyeOff,
   Trash2,
   Calendar,
+  Users,
 } from 'lucide-react';
 import type {
   AdminTab,
@@ -124,6 +125,7 @@ export function DashboardView({
   const [endYear, setEndYear] = useState<number>(currentYear);
   const [txSearch, setTxSearch] = useState('');
   const [txSourceFilter, setTxSourceFilter] = useState<'all' | 'pos' | 'online'>('all');
+  const [txStaffFilter, setTxStaffFilter] = useState<string>('all');
   const [logTimeFilter, setLogTimeFilter] = useState<
     'follow' | 'today' | '7d' | '30d' | 'all' | 'custom'
   >('follow');
@@ -341,11 +343,12 @@ export function DashboardView({
   }, [products, costs]);
 
   const handleExportReport = () => {
-    const headers = ['No. Order', 'Tanggal', 'Sumber', 'Pelanggan', 'Metode', 'Total (Rp)', 'Estimasi Laba (Rp)'];
+    const headers = ['No. Order', 'Tanggal', 'Sumber', 'Petugas', 'Pelanggan', 'Metode', 'Total (Rp)', 'Estimasi Laba (Rp)'];
     const rows = filteredTx.map((tx) => [
       tx.orderNumber,
       formatDateTime(tx.createdAt),
       tx.source === 'online' ? 'Online' : 'POS Kasir',
+      tx.staffName || '-',
       tx.customerName,
       tx.paymentMethod.toUpperCase(),
       tx.total,
@@ -848,6 +851,135 @@ export function DashboardView({
         </div>
       </div>
 
+      {/* Ringkasan Transaksi & Omzet per Petugas */}
+      {(() => {
+        const staffMap = new Map<
+          string,
+          {
+            key: string;
+            name: string;
+            email: string;
+            roleLabel: string;
+            txCount: number;
+            posCount: number;
+            onlineCount: number;
+            revenue: number;
+            profit: number;
+          }
+        >();
+
+        filteredTx.forEach((tx) => {
+          const key = (tx.staffEmail || tx.staffName || '').trim().toLowerCase() || '__untracked__';
+          const roleLabel =
+            tx.staffRole === 'admin'
+              ? 'Admin'
+              : tx.staffRole === 'admin_kasir'
+                ? 'Admin Kasir'
+                : tx.staffRole === 'kasir'
+                  ? 'Kasir'
+                  : 'Petugas';
+          const prev = staffMap.get(key) ?? {
+            key,
+            name: tx.staffName?.trim() || (tx.staffEmail?.trim() || 'Belum Tercatat'),
+            email: tx.staffEmail?.trim() || '',
+            roleLabel: key === '__untracked__' ? 'Riwayat Lama' : roleLabel,
+            txCount: 0,
+            posCount: 0,
+            onlineCount: 0,
+            revenue: 0,
+            profit: 0,
+          };
+          prev.txCount += 1;
+          if (tx.source === 'online') prev.onlineCount += 1;
+          else prev.posCount += 1;
+          prev.revenue += tx.total || 0;
+          prev.profit += getTxProfit(tx);
+          if (tx.staffName?.trim() && prev.name === 'Belum Tercatat') {
+            prev.name = tx.staffName.trim();
+          }
+          staffMap.set(key, prev);
+        });
+
+        const staffSummary = Array.from(staffMap.values()).sort(
+          (a, b) => b.revenue - a.revenue || b.txCount - a.txCount
+        );
+
+        if (staffSummary.length === 0) return null;
+
+        return (
+          <div className="bg-white border border-[#EAE0D2] rounded-2xl p-5 space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Users className="w-4 h-4 text-[#C26D1F]" />
+                <div>
+                  <h3 className="font-semibold text-base text-[#231A16]">
+                    Ringkasan Transaksi &amp; Omzet per Petugas ({periodRangeLabel})
+                  </h3>
+                  <p className="text-xs text-[#6B5B53]">
+                    Pantau kontribusi setiap kasir &amp; admin untuk evaluasi shift atau perhitungan insentif. Klik kartu untuk memfilter log di bawah.
+                  </p>
+                </div>
+              </div>
+              {txStaffFilter !== 'all' && (
+                <button
+                  type="button"
+                  onClick={() => setTxStaffFilter('all')}
+                  className="px-3 py-1 rounded-lg border border-[#EAE0D2] bg-[#FDFBF7] hover:bg-[#F7F1E7] text-xs font-semibold text-[#9C5312] cursor-pointer"
+                >
+                  Reset Filter Petugas
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+              {staffSummary.map((st) => {
+                const isSelected = txStaffFilter === st.key;
+                return (
+                  <button
+                    key={st.key}
+                    type="button"
+                    onClick={() => setTxStaffFilter((prev) => (prev === st.key ? 'all' : st.key))}
+                    className={`text-left rounded-xl border p-3.5 transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'border-[#C26D1F] bg-amber-50/50'
+                        : 'border-[#EAE0D2] bg-[#FDFBF7] hover:bg-[#F7F1E7]/70'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-[#231A16] truncate">{st.name}</p>
+                        {st.email && (
+                          <p className="text-[11px] text-[#6B5B53] font-mono truncate">{st.email}</p>
+                        )}
+                      </div>
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-white border border-[#EAE0D2] text-[#6B5B53] shrink-0">
+                        {st.roleLabel}
+                      </span>
+                    </div>
+                    <div className="mt-3 pt-2.5 border-t border-[#EAE0D2]/80 flex items-baseline justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-bold text-[#231A16] tabular-nums">
+                          {formatRp(st.revenue)}
+                        </p>
+                        <p className="text-[11px] text-emerald-800 font-medium tabular-nums">
+                          Laba {formatRp(st.profit)}
+                        </p>
+                      </div>
+                      <div className="text-right text-[11px] text-[#6B5B53] tabular-nums">
+                        <p className="font-semibold text-[#231A16]">{st.txCount} trx</p>
+                        <p>
+                          {st.posCount} POS · {st.onlineCount} Online
+                        </p>
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Riwayat Transaksi Lengkap (Cloud POS & Online) */}
       {(() => {
         const cleanQuery = txSearch.trim().toLowerCase();
@@ -911,13 +1043,35 @@ export function DashboardView({
                       ? `${logStartDate || '...'} s.d. ${logEndDate || '...'}`
                       : 'Rentang Tanggal Khusus';
 
+        const staffOptionMap = new Map<string, string>();
+        transactions.forEach((tx) => {
+          const key = (tx.staffEmail || tx.staffName || '').trim().toLowerCase() || '__untracked__';
+          if (!staffOptionMap.has(key)) {
+            staffOptionMap.set(
+              key,
+              key === '__untracked__'
+                ? 'Belum Tercatat (Lama)'
+                : tx.staffName?.trim() || tx.staffEmail?.trim() || 'Petugas'
+            );
+          }
+        });
+        const staffOptions = Array.from(staffOptionMap.entries()).map(([key, label]) => ({
+          key,
+          label,
+        }));
+
         const matchedHistoryList = baseByTime.filter((tx) => {
           if (txSourceFilter !== 'all' && tx.source !== txSourceFilter) return false;
+          const txStaffKey =
+            (tx.staffEmail || tx.staffName || '').trim().toLowerCase() || '__untracked__';
+          if (txStaffFilter !== 'all' && txStaffKey !== txStaffFilter) return false;
           if (!cleanQuery) return true;
           const itemsStr = (tx.items || []).map((it) => it.name).join(' ').toLowerCase();
           return (
             tx.orderNumber.toLowerCase().includes(cleanQuery) ||
             tx.customerName.toLowerCase().includes(cleanQuery) ||
+            (tx.staffName || '').toLowerCase().includes(cleanQuery) ||
+            (tx.staffEmail || '').toLowerCase().includes(cleanQuery) ||
             itemsStr.includes(cleanQuery)
           );
         });
@@ -1104,6 +1258,23 @@ export function DashboardView({
                     )}
 
                     <div className="inline-flex items-center gap-1.5 rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] px-2.5 py-1.5">
+                      <Users className="w-3.5 h-3.5 text-[#9C5312] shrink-0" />
+                      <select
+                        value={txStaffFilter}
+                        onChange={(e) => setTxStaffFilter(e.target.value)}
+                        aria-label="Filter petugas transaksi"
+                        className="bg-transparent text-xs font-semibold text-[#231A16] outline-none cursor-pointer max-w-[160px]"
+                      >
+                        <option value="all">Semua Petugas</option>
+                        {staffOptions.map((opt) => (
+                          <option key={opt.key} value={opt.key}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="inline-flex items-center gap-1.5 rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] px-2.5 py-1.5">
                       <span className="text-[11px] text-[#6B5B53]">Tampil:</span>
                       <select
                         value={logPageLimit === 'all' ? 'all' : String(logPageLimit)}
@@ -1124,20 +1295,20 @@ export function DashboardView({
                     </div>
                   </div>
 
-                  <div className="relative w-full sm:w-56">
+                  <div className="relative w-full sm:w-60">
                     <Search className="w-3.5 h-3.5 text-[#8E7D74] absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
                       type="text"
                       value={txSearch}
                       onChange={(e) => setTxSearch(e.target.value)}
-                      placeholder="Cari no. order / pelanggan..."
+                      placeholder="Cari order / pelanggan / petugas..."
                       className="w-full rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] pl-8 pr-3 py-1.5 text-xs outline-none focus:border-[#C26D1F]"
                     />
                   </div>
                 </div>
 
                 <div className="overflow-x-auto">
-                  <table className="w-full text-xs text-left min-w-[780px]">
+                  <table className="w-full text-xs text-left min-w-[880px]">
                     <thead className="text-[#6B5B53] border-b border-[#EAE0D2]">
                       <tr>
                         {canDelete && onDeleteTransactions && (
@@ -1153,6 +1324,7 @@ export function DashboardView({
                         )}
                         <th className="pb-2.5 font-medium">No. Order &amp; Waktu</th>
                         <th className="pb-2.5 font-medium">Sumber</th>
+                        <th className="pb-2.5 font-medium">Petugas</th>
                         <th className="pb-2.5 font-medium">Pelanggan &amp; Menu</th>
                         <th className="pb-2.5 font-medium">Metode</th>
                         <th className="pb-2.5 font-medium text-right">Total</th>
@@ -1164,10 +1336,10 @@ export function DashboardView({
                       {displayedHistoryList.length === 0 ? (
                         <tr>
                           <td
-                            colSpan={canDelete && onDeleteTransactions ? 8 : 7}
+                            colSpan={canDelete && onDeleteTransactions ? 9 : 8}
                             className="py-8 text-center text-[#6B5B53]"
                           >
-                            Tidak ada riwayat transaksi yang cocok pada filter waktu &amp; sumber ini.
+                            Tidak ada riwayat transaksi yang cocok pada filter waktu, petugas &amp; sumber ini.
                           </td>
                         </tr>
                       ) : (
@@ -1214,6 +1386,20 @@ export function DashboardView({
                                   {tx.source === 'online' ? 'Online' : 'Kasir POS'}
                                 </span>
                               </td>
+                              <td className="py-3 pr-3 align-top max-w-[160px]">
+                                <p className="font-medium text-[#231A16] truncate">
+                                  {tx.staffName || '-'}
+                                </p>
+                                {tx.staffRole && (
+                                  <p className="text-[10px] text-[#6B5B53] truncate">
+                                    {tx.staffRole === 'admin'
+                                      ? 'Admin'
+                                      : tx.staffRole === 'admin_kasir'
+                                        ? 'Admin Kasir'
+                                        : 'Kasir'}
+                                  </p>
+                                )}
+                              </td>
                               <td className="py-3 pr-3 align-top max-w-[240px]">
                                 <p className="font-semibold text-[#231A16] truncate">{tx.customerName}</p>
                                 <p className="text-[11px] text-[#6B5B53] line-clamp-2">{itemsSummary}</p>
@@ -1250,6 +1436,7 @@ export function DashboardView({
                                           paymentMethod: tx.paymentMethod,
                                           statusLabel: 'LUNAS',
                                           source: tx.source,
+                                          staffName: tx.staffName,
                                         })
                                       }
                                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#EAE0D2] bg-white hover:bg-[#F7F1E7] text-[11px] font-semibold text-[#231A16] cursor-pointer"

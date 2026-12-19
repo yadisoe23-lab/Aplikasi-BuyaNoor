@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   Search,
@@ -23,7 +23,7 @@ import type {
   TransactionRecord,
   UserRole,
 } from '../types';
-import { formatDateTime, formatRp } from '../lib/format';
+import { formatDateTime, formatRp, slugId } from '../lib/format';
 import { buildDynamicQris } from '../lib/qris';
 import { ProductImage } from '../components/ProductImage';
 
@@ -44,6 +44,7 @@ interface PosViewProps {
     items: OrderItem[];
     total: number;
     paymentMethod: PaymentMethod;
+    submissionKey?: string;
   }) => Promise<ReceiptData | null>;
   onOpenReceipt: (receipt: ReceiptData) => void;
 }
@@ -72,11 +73,17 @@ export function PosView({
   const [copiedBank, setCopiedBank] = useState(false);
   const [showStaticQris, setShowStaticQris] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const checkoutLockRef = useRef(false);
+  const submissionKeyRef = useRef('');
 
   const filterCategories = useMemo(
     () => ['Semua', ...(categories.length > 0 ? categories : ['Cookies', 'Puding', 'Hampers'])],
     [categories]
   );
+
+  useEffect(() => {
+    submissionKeyRef.current = '';
+  }, [cart, customerName]);
 
   useEffect(() => {
     if (filterCat !== 'Semua' && !filterCategories.includes(filterCat)) {
@@ -138,24 +145,33 @@ export function PosView({
   };
 
   const handleCheckout = async (method: PaymentMethod) => {
-    if (cart.length === 0) return;
+    if (cart.length === 0 || checkoutLockRef.current) return;
+    checkoutLockRef.current = true;
     setSubmitting(true);
+    if (!submissionKeyRef.current) {
+      submissionKeyRef.current = slugId('pos');
+    }
     try {
       const receipt = await onConfirmPayment({
         customerName: customerName.trim() || 'Pelanggan Umum',
         items: cart,
         total: cartTotal,
         paymentMethod: method,
+        submissionKey: submissionKeyRef.current,
       });
       if (receipt) {
+        submissionKeyRef.current = '';
         setCart([]);
         setCustomerName('');
         setQrisOpen(false);
         setTransferOpen(false);
         setShowStaticQris(false);
         onOpenReceipt(receipt);
+      } else {
+        submissionKeyRef.current = '';
       }
     } finally {
+      checkoutLockRef.current = false;
       setSubmitting(false);
     }
   };
@@ -285,16 +301,18 @@ export function PosView({
             </div>
           )}
 
-          {/* Riwayat Transaksi (Khusus Kasir: tampilkan struk sesi aktif tanpa data laba privat) */}
+          {/* Riwayat Transaksi (Khusus Kasir: tampilkan struk harian tanpa data laba privat, reset besok) */}
           <div className="bg-white border border-[#EAE0D2] rounded-2xl p-5">
             <h3 className="font-semibold text-sm text-[#231A16] mb-3">
-              {userRole === 'kasir' ? 'Struk Transaksi Sesi Ini' : 'Riwayat Transaksi Terakhir'}
+              {userRole === 'kasir'
+                ? 'Struk Transaksi Hari Ini (Reset Otomatis Besok)'
+                : 'Riwayat Transaksi Terakhir'}
             </h3>
 
             {userRole === 'kasir' ? (
               sessionReceipts.length === 0 ? (
                 <p className="text-xs text-[#6B5B53] py-4 text-center">
-                  Transaksi yang baru Anda selesaikan pada sesi ini akan muncul di sini untuk cetak ulang struk.
+                  Transaksi yang Anda selesaikan hari ini akan tersimpan di sini untuk cetak ulang struk, dan otomatis kosong kembali besok.
                 </p>
               ) : (
                 <div className="divide-y divide-[#F3ECE1]">
@@ -304,8 +322,9 @@ export function PosView({
                         <p className="font-semibold text-[#231A16] truncate">
                           #{r.orderNumber} · {r.customerName}
                         </p>
-                        <p className="text-[#6B5B53] mt-0.5 tabular-nums">
+                        <p className="text-[#6B5B53] mt-0.5 tabular-nums truncate">
                           {r.date} · {r.paymentMethod.toUpperCase()}
+                          {r.staffName ? ` · Kasir: ${r.staffName}` : ''}
                         </p>
                       </div>
                       <div className="flex items-center gap-2.5 shrink-0">
@@ -336,8 +355,9 @@ export function PosView({
                       <p className="font-semibold text-[#231A16] truncate">
                         #{tx.orderNumber} · {tx.customerName}
                       </p>
-                      <p className="text-[#6B5B53] mt-0.5 tabular-nums">
+                      <p className="text-[#6B5B53] mt-0.5 tabular-nums truncate">
                         {formatDateTime(tx.createdAt)} · {tx.source === 'online' ? 'Online' : 'POS'} · {tx.paymentMethod.toUpperCase()}
+                        {tx.staffName ? ` · Petugas: ${tx.staffName}` : ''}
                       </p>
                     </div>
                     <div className="flex items-center gap-2.5 shrink-0">
@@ -356,6 +376,7 @@ export function PosView({
                             paymentMethod: tx.paymentMethod,
                             statusLabel: 'LUNAS',
                             source: tx.source,
+                            staffName: tx.staffName,
                           })
                         }
                         className="px-2.5 py-1 rounded-lg border border-[#EAE0D2] hover:bg-[#F7F1E7] text-[#231A16] font-medium cursor-pointer"

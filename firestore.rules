@@ -181,7 +181,9 @@ service cloud.firestore {
         'orderNumber', 'customerName', 'customerPhone', 'deliveryType',
         'address', 'note', 'items', 'subtotal', 'shippingFee', 'shippingZone',
         'shippingConfirmed', 'deliveryLat', 'deliveryLng', 'distanceKm',
-        'total', 'paymentMethod', 'status', 'stockDeducted', 'createdAt', 'updatedAt'
+        'total', 'paymentMethod', 'status', 'stockDeducted',
+        'updatedByName', 'updatedByEmail', 'completedByName', 'completedByEmail', 'completedByRole',
+        'createdAt', 'updatedAt'
       ])
       && data.orderNumber is string && data.orderNumber.size() >= 3 && data.orderNumber.size() <= 40
       && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100
@@ -202,6 +204,11 @@ service cloud.firestore {
       && data.paymentMethod in ['qris', 'transfer', 'cash_pickup', 'cod']
       && data.status in ['pending', 'processing', 'ready', 'completed', 'cancelled']
       && data.stockDeducted is bool
+      && (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() <= 100))
+      && (!('updatedByEmail' in data) || (data.updatedByEmail is string && data.updatedByEmail.size() <= 150))
+      && (!('completedByName' in data) || (data.completedByName is string && data.completedByName.size() <= 100))
+      && (!('completedByEmail' in data) || (data.completedByEmail is string && data.completedByEmail.size() <= 150))
+      && (!('completedByRole' in data) || (data.completedByRole in ['admin', 'admin_kasir', 'kasir']))
       && isValidTimestamp(data.createdAt)
       && isValidTimestamp(data.updatedAt);
     }
@@ -213,7 +220,8 @@ service cloud.firestore {
       ])
       && data.keys().hasOnly([
         'orderNumber', 'source', 'customerName', 'items', 'total',
-        'estimatedProfit', 'profitPending', 'paymentMethod', 'createdAt'
+        'estimatedProfit', 'profitPending', 'paymentMethod',
+        'staffName', 'staffEmail', 'staffRole', 'createdAt'
       ])
       && data.orderNumber is string && data.orderNumber.size() >= 3 && data.orderNumber.size() <= 40
       && data.source in ['pos', 'online']
@@ -224,6 +232,9 @@ service cloud.firestore {
       && data.estimatedProfit is number && data.estimatedProfit >= -100000000 && data.estimatedProfit <= 100000000
       && (!('profitPending' in data) || data.profitPending is bool)
       && data.paymentMethod in ['qris', 'tunai', 'transfer', 'cash_pickup', 'cod']
+      && (!('staffName' in data) || (data.staffName is string && data.staffName.size() <= 100))
+      && (!('staffEmail' in data) || (data.staffEmail is string && data.staffEmail.size() <= 150))
+      && (!('staffRole' in data) || (data.staffRole in ['admin', 'admin_kasir', 'kasir']))
       && isValidTimestamp(data.createdAt);
     }
 
@@ -290,7 +301,8 @@ service cloud.firestore {
 
     function isValidPrivateSettings(data) {
       return data.keys().hasAll(['defaultLowStock', 'soundEnabled', 'seededDemo', 'updatedAt'])
-      && data.keys().hasOnly(['defaultLowStock', 'soundEnabled', 'seededDemo', 'sheetsWebhookUrl', 'sheetsAutoSync', 'updatedAt'])
+      && data.keys().hasOnly(['ownerName', 'defaultLowStock', 'soundEnabled', 'seededDemo', 'sheetsWebhookUrl', 'sheetsAutoSync', 'updatedAt'])
+      && (!('ownerName' in data) || (data.ownerName is string && data.ownerName.size() <= 100))
       && data.defaultLowStock is number && data.defaultLowStock >= 0 && data.defaultLowStock <= 10000
       && data.soundEnabled is bool
       && data.seededDemo is bool
@@ -397,7 +409,7 @@ service cloud.firestore {
       allow delete: if isValidId(draftId) && isAdminKasir();
     }
 
-    // Online orders: public creates pending non-COD order; staff reads/updates (status, stockDeducted, shipping adjustments); Admin/AdminKasir delete
+    // Online orders: public creates pending non-COD order; staff reads/updates with terminal-state lock & anti-spoofing; Admin/AdminKasir delete
     match /orders/{orderId} {
       allow get: if isValidId(orderId) && isStaff();
       allow list: if isStaff();
@@ -407,6 +419,11 @@ service cloud.firestore {
         && incoming().deliveryType in ['pickup', 'buyer_courier', 'seller_delivery']
         && incoming().status == 'pending'
         && incoming().stockDeducted == false
+        && !('updatedByName' in incoming())
+        && !('updatedByEmail' in incoming())
+        && !('completedByName' in incoming())
+        && !('completedByEmail' in incoming())
+        && !('completedByRole' in incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(orderId)
@@ -415,15 +432,36 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().orderNumber == existing().orderNumber
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'stockDeducted', 'shippingFee', 'total', 'shippingConfirmed', 'updatedAt']);
+        && (!('updatedByEmail' in incoming()) || incoming().updatedByEmail.lower() == authEmail())
+        && (!('completedByEmail' in incoming()) || incoming().completedByEmail == existing().get('completedByEmail', '') || incoming().completedByEmail.lower() == authEmail())
+        && (
+          (
+            existing().status != 'completed'
+            && existing().status != 'cancelled'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'stockDeducted', 'shippingFee', 'total', 'shippingConfirmed',
+              'updatedByName', 'updatedByEmail', 'completedByName', 'completedByEmail', 'completedByRole',
+              'updatedAt'
+            ])
+          ) ||
+          (
+            isAdminKasir()
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly(['stockDeducted', 'updatedAt'])
+          )
+        );
       allow delete: if isValidId(orderId) && isAdminKasir();
     }
 
-    // Transactions: staff can record paid sales; only Admin & Admin Kasir can read historical KPI/profit records or backfill profitPending
+    // Transactions: staff records paid sales with non-spoofable staffEmail; only Admin & Admin Kasir read KPI/profit records or backfill profitPending
     match /transactions/{txId} {
       allow get: if isValidId(txId) && isAdminKasir();
       allow list: if isAdminKasir();
-      allow create: if isValidId(txId) && isStaff() && isValidTransaction(incoming()) && incoming().createdAt == request.time;
+      allow create: if isValidId(txId)
+        && isStaff()
+        && isValidTransaction(incoming())
+        && (!('staffEmail' in incoming()) || incoming().staffEmail.lower() == authEmail())
+        && incoming().createdAt == request.time;
       allow update: if isValidId(txId)
         && isAdminKasir()
         && isValidTransaction(incoming())

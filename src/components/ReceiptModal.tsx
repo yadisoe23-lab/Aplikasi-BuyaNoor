@@ -89,6 +89,7 @@ export function ReceiptModal({
     `No. Order: #${receipt.orderNumber}`,
     `Tanggal: ${receipt.date}`,
     `Pelanggan: ${receipt.customerName}`,
+    ...(receipt.staffName ? [`Petugas: ${receipt.staffName}`] : []),
     '',
     ...receipt.items.map(
       (item) => `• ${item.name} (${item.qty}x) = ${formatRp(item.price * item.qty)}`
@@ -141,9 +142,17 @@ export function ReceiptModal({
                 <p className="text-[11px] text-[#6B5B53]">{receipt.date}</p>
               </div>
 
-              <div className="flex justify-between gap-2 text-[11px]">
-                <span className="text-[#6B5B53]">Pelanggan</span>
-                <span className="font-semibold text-right">{receipt.customerName}</span>
+              <div className="space-y-1 text-[11px]">
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#6B5B53]">Pelanggan</span>
+                  <span className="font-semibold text-right">{receipt.customerName}</span>
+                </div>
+                {receipt.staffName && (
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[#6B5B53]">Petugas</span>
+                    <span className="font-medium text-right">{receipt.staffName}</span>
+                  </div>
+                )}
               </div>
 
               <div className="border-y border-dashed border-[#D8CBB8] py-2.5 space-y-1.5">
@@ -292,7 +301,8 @@ export function ReceiptModal({
           <p className="mt-1">#{receipt.orderNumber}</p>
           <p>{receipt.date}</p>
         </div>
-        <p className="mb-2">Pelanggan: {receipt.customerName}</p>
+        <p className={receipt.staffName ? 'mb-0.5' : 'mb-2'}>Pelanggan: {receipt.customerName}</p>
+        {receipt.staffName && <p className="mb-2">Petugas: {receipt.staffName}</p>}
         <div className="border-y border-dashed border-black py-2 space-y-1 mb-2">
           {receipt.items.map((item, idx) => (
             <div key={`p-${item.productId}-${idx}`} className="flex justify-between gap-2">
