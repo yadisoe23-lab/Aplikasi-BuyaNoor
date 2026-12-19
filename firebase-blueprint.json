@@ -19,14 +19,14 @@
       "type": "object",
       "properties": {
         "name": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "category": { "type": "string", "enum": ["Cookies", "Puding", "Hampers"] },
+        "category": { "type": "string", "minLength": 1, "maxLength": 40 },
         "price": { "type": "number" },
         "stock": { "type": "number" },
         "sold": { "type": "number" },
         "lowStockThreshold": { "type": "number" },
         "isPublished": { "type": "boolean" },
         "description": { "type": "string", "maxLength": 500 },
-        "imageUrl": { "type": "string", "maxLength": 500 },
+        "imageUrl": { "type": "string", "maxLength": 380000 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["name", "category", "price", "stock", "sold", "lowStockThreshold", "isPublished", "description", "imageUrl", "updatedAt"]
@@ -81,7 +81,7 @@
       "type": "object",
       "properties": {
         "name": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "category": { "type": "string", "enum": ["Cookies", "Puding", "Hampers"] },
+        "category": { "type": "string", "minLength": 1, "maxLength": 40 },
         "yieldQty": { "type": "number" },
         "marginPercent": { "type": "number" },
         "prodMinutes": { "type": "number" },
@@ -176,6 +176,7 @@
         "shippingPerKm": { "type": "number" },
         "shippingMaxKm": { "type": "number" },
         "shippingZones": { "type": "array" },
+        "categories": { "type": "array" },
         "storeLogoUrl": { "type": "string", "maxLength": 150000 },
         "storeImageUrl": { "type": "string", "maxLength": 480000 },
         "footerText": { "type": "string", "maxLength": 140 },

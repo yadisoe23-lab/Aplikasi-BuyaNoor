@@ -18,13 +18,14 @@ import {
   Store,
   Package,
 } from 'lucide-react';
-import type {
-  DeliveryType,
-  OnlinePaymentMethod,
-  OrderItem,
-  ProductCategory,
-  PublicProduct,
-  PublicStoreConfig,
+import {
+  DEFAULT_CATEGORIES,
+  type DeliveryType,
+  type OnlinePaymentMethod,
+  type OrderItem,
+  type ProductCategory,
+  type PublicProduct,
+  type PublicStoreConfig,
 } from '../types';
 import { formatRp, sanitizeWaPhone } from '../lib/format';
 import { BAKERY_ASSETS } from '../data/assets';
@@ -82,7 +83,21 @@ export function StorefrontView({
   onSubmitOrder,
   onBackToAdmin,
 }: StorefrontViewProps) {
+  const categories = useMemo(
+    () =>
+      config.categories && config.categories.length > 0
+        ? config.categories
+        : DEFAULT_CATEGORIES,
+    [config.categories]
+  );
+
   const [filterCat, setFilterCat] = useState<'Semua' | ProductCategory>('Semua');
+
+  useEffect(() => {
+    if (filterCat !== 'Semua' && !categories.includes(filterCat)) {
+      setFilterCat('Semua');
+    }
+  }, [filterCat, categories]);
   const [search, setSearch] = useState('');
   const [cart, setCart] = useState<OrderItem[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -363,19 +378,28 @@ export function StorefrontView({
             <span>{config.storeName}</span>
           </a>
 
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-[#6B5B53]">
-            <button type="button" onClick={() => setFilterCat('Semua')} className="hover:text-[#231A16] cursor-pointer whitespace-nowrap shrink-0">
+          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-[#6B5B53] max-w-xl overflow-x-auto no-scrollbar">
+            <button
+              type="button"
+              onClick={() => setFilterCat('Semua')}
+              className={`hover:text-[#231A16] cursor-pointer whitespace-nowrap shrink-0 ${
+                filterCat === 'Semua' ? 'text-[#231A16] font-semibold' : ''
+              }`}
+            >
               Semua Menu
             </button>
-            <button type="button" onClick={() => setFilterCat('Cookies')} className="hover:text-[#231A16] cursor-pointer whitespace-nowrap shrink-0">
-              Cookies
-            </button>
-            <button type="button" onClick={() => setFilterCat('Puding')} className="hover:text-[#231A16] cursor-pointer whitespace-nowrap shrink-0">
-              Puding
-            </button>
-            <button type="button" onClick={() => setFilterCat('Hampers')} className="hover:text-[#231A16] cursor-pointer whitespace-nowrap shrink-0">
-              Hampers
-            </button>
+            {categories.map((cat) => (
+              <button
+                key={`nav-${cat}`}
+                type="button"
+                onClick={() => setFilterCat(cat)}
+                className={`hover:text-[#231A16] cursor-pointer whitespace-nowrap shrink-0 ${
+                  filterCat === cat ? 'text-[#231A16] font-semibold' : ''
+                }`}
+              >
+                {cat}
+              </button>
+            ))}
           </nav>
 
           <button
@@ -430,7 +454,7 @@ export function StorefrontView({
         <section id="katalog" className="max-w-6xl mx-auto px-4 sm:px-6 pb-16 space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#EAE0D2] pb-4">
             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-              {(['Semua', 'Cookies', 'Puding', 'Hampers'] as const).map((cat) => (
+              {['Semua', ...categories].map((cat) => (
                 <button
                   key={cat}
                   type="button"
@@ -531,7 +555,7 @@ export function StorefrontView({
 
       <footer className="border-t border-[#EAE0D2] bg-white">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#6B5B53]">
-          <p className="inline-flex items-center gap-2">
+          <div className="inline-flex items-center gap-2">
             <StoreLogo src={config.storeLogoUrl} alt={config.storeName} className="w-6 h-6 rounded-lg" />
             <span>
               {config.storeName}
@@ -539,7 +563,7 @@ export function StorefrontView({
                 ? ` · ${(config.footerText ?? 'Cookies & Puding Homemade').trim()}`
                 : ''}
             </span>
-          </p>
+          </div>
           <div className="flex items-center gap-4">
             {(config.showFooterInstagram ?? true) && config.instagramHandle && (
               <span>{config.instagramHandle}</span>

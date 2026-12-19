@@ -546,6 +546,10 @@ export function SettingsView({
         shippingPerKm: Math.max(0, Number(shippingPerKm) || 0),
         shippingMaxKm: Math.max(0, Number(shippingMaxKm) || 0),
         shippingZones,
+        categories:
+          publicConfig.categories && publicConfig.categories.length > 0
+            ? publicConfig.categories
+            : ['Cookies', 'Puding', 'Hampers'],
         ...(typeof storeLat === 'number' && Number.isFinite(storeLat) ? { storeLat } : {}),
         ...(typeof storeLng === 'number' && Number.isFinite(storeLng) ? { storeLng } : {}),
       };

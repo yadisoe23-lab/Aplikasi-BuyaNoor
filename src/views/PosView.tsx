@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   Search,
@@ -26,6 +26,7 @@ import { buildDynamicQris } from '../lib/qris';
 import { ProductImage } from '../components/ProductImage';
 
 interface PosViewProps {
+  categories: string[];
   products: PublicProduct[];
   transactions: TransactionRecord[];
   sessionReceipts: ReceiptData[];
@@ -43,6 +44,7 @@ interface PosViewProps {
 }
 
 export function PosView({
+  categories,
   products,
   transactions,
   sessionReceipts,
@@ -60,6 +62,17 @@ export function PosView({
   const [qrisOpen, setQrisOpen] = useState(false);
   const [showStaticQris, setShowStaticQris] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  const filterCategories = useMemo(
+    () => ['Semua', ...(categories.length > 0 ? categories : ['Cookies', 'Puding', 'Hampers'])],
+    [categories]
+  );
+
+  useEffect(() => {
+    if (filterCat !== 'Semua' && !filterCategories.includes(filterCat)) {
+      setFilterCat('Semua');
+    }
+  }, [filterCat, filterCategories]);
 
   const q = search.trim().toLowerCase();
   const filtered = products.filter((p) => {
@@ -164,7 +177,7 @@ export function PosView({
           {/* Filter bar */}
           <div className="bg-white border border-[#EAE0D2] rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-              {(['Semua', 'Cookies', 'Puding', 'Hampers'] as const).map((cat) => (
+              {filterCategories.map((cat) => (
                 <button
                   key={cat}
                   type="button"

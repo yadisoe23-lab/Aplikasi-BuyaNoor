@@ -37,6 +37,7 @@ import { BAKERY_ASSETS } from '../data/assets';
 interface DashboardViewProps {
   storeName?: string;
   storeImageUrl?: string;
+  categories: string[];
   products: PublicProduct[];
   costs: Record<string, ProductCost>;
   bmhpItems: BmhpItem[];
@@ -63,9 +64,23 @@ const CATEGORY_COLORS: Record<string, string> = {
   Hampers: '#6B5B53',
 };
 
+const FALLBACK_CATEGORY_PALETTE = [
+  '#047857',
+  '#9C5312',
+  '#B45309',
+  '#7C4A22',
+  '#881337',
+  '#4A3D36',
+];
+
+function getCategoryColor(name: string, idx: number): string {
+  return CATEGORY_COLORS[name] || FALLBACK_CATEGORY_PALETTE[idx % FALLBACK_CATEGORY_PALETTE.length];
+}
+
 export function DashboardView({
   storeName = 'BuyaNoor',
   storeImageUrl,
+  categories,
   products,
   costs,
   bmhpItems,
@@ -237,19 +252,24 @@ export function DashboardView({
   }, [filteredTx, period, startYear, endYear, costs]);
 
   const categoryData = useMemo(() => {
-    const map = new Map<string, number>([
-      ['Cookies', 0],
-      ['Puding', 0],
-      ['Hampers', 0],
-    ]);
+    const map = new Map<string, number>();
+    const activeList = categories.length > 0 ? categories : ['Cookies', 'Puding', 'Hampers'];
+    activeList.forEach((cat) => map.set(cat, 0));
+    products.forEach((p) => {
+      if (p.category && !map.has(p.category)) map.set(p.category, 0);
+    });
     filteredTx.forEach((tx) => {
       (tx.items || []).forEach((it) => {
-        const cat = it.category || products.find((p) => p.id === it.productId)?.category || 'Cookies';
+        const cat =
+          it.category ||
+          products.find((p) => p.id === it.productId)?.category ||
+          activeList[0] ||
+          'Cookies';
         map.set(cat, (map.get(cat) || 0) + (it.price || 0) * (it.qty || 0));
       });
     });
     return Array.from(map.entries()).map(([name, value]) => ({ name, value }));
-  }, [filteredTx, products]);
+  }, [filteredTx, products, categories]);
 
   const topProducts = useMemo(() => {
     return [...products]
@@ -622,8 +642,8 @@ export function DashboardView({
                   }}
                 />
                 <Bar dataKey="value" name="Omzet" radius={[0, 8, 8, 0]} barSize={26}>
-                  {categoryData.map((entry) => (
-                    <Cell key={entry.name} fill={CATEGORY_COLORS[entry.name] || '#C26D1F'} />
+                  {categoryData.map((entry, idx) => (
+                    <Cell key={entry.name} fill={getCategoryColor(entry.name, idx)} />
                   ))}
                 </Bar>
               </BarChart>

@@ -21,6 +21,7 @@ import type {
 import { formatRp } from '../lib/format';
 
 interface HppCalculatorViewProps {
+  categories: string[];
   bmhpItems: BmhpItem[];
   savedDraft: HppDraft | null;
   onSaveDraft: (draft: Omit<HppDraft, 'id' | 'updatedAt'>) => Promise<void>;
@@ -59,6 +60,7 @@ const DEFAULT_PRODUCTION: HppProductionRow[] = [
 ];
 
 export function HppCalculatorView({
+  categories,
   bmhpItems,
   savedDraft,
   onSaveDraft,
@@ -66,7 +68,7 @@ export function HppCalculatorView({
   onSendToFlyer,
 }: HppCalculatorViewProps) {
   const [prodName, setProdName] = useState('Soft Cookies Choco Chunk');
-  const [category, setCategory] = useState<ProductCategory>('Cookies');
+  const [category, setCategory] = useState<ProductCategory>(categories[0] || 'Cookies');
   const [yieldQty, setYieldQty] = useState(20);
   const [marginPercent, setMarginPercent] = useState(60);
   const [prodMinutes, setProdMinutes] = useState(45);
@@ -83,11 +85,19 @@ export function HppCalculatorView({
   const timerRef = useRef<number | null>(null);
   const hydratedRef = useRef(false);
 
+  const categoryOptions = useMemo(() => {
+    const base = categories.length > 0 ? categories : ['Cookies', 'Puding', 'Hampers'];
+    if (category && !base.includes(category)) {
+      return [...base, category];
+    }
+    return base;
+  }, [categories, category]);
+
   useEffect(() => {
     if (savedDraft && !hydratedRef.current) {
       hydratedRef.current = true;
       setProdName(savedDraft.name || 'Soft Cookies Choco Chunk');
-      setCategory(savedDraft.category || 'Cookies');
+      setCategory(savedDraft.category || categories[0] || 'Cookies');
       setYieldQty(Math.max(1, savedDraft.yieldQty || 20));
       setMarginPercent(Math.max(0, savedDraft.marginPercent ?? 60));
       setProdMinutes(Math.max(0, savedDraft.prodMinutes ?? 45));
@@ -96,7 +106,7 @@ export function HppCalculatorView({
       if (Array.isArray(savedDraft.packing)) setPacking(savedDraft.packing);
       if (Array.isArray(savedDraft.production)) setProduction(savedDraft.production);
     }
-  }, [savedDraft]);
+  }, [savedDraft, categories]);
 
   useEffect(() => {
     if (!timerRunning) {
@@ -299,9 +309,11 @@ export function HppCalculatorView({
               onChange={(e) => setCategory(e.target.value as ProductCategory)}
               className="w-full rounded-xl border border-[#E2D6C5] bg-[#FDFBF7] px-3.5 py-2.5 text-sm text-[#231A16] outline-none focus:ring-2 focus:ring-[#C26D1F]/30 focus:border-[#C26D1F]"
             >
-              <option value="Cookies">Cookies</option>
-              <option value="Puding">Puding</option>
-              <option value="Hampers">Hampers</option>
+              {categoryOptions.map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
             </select>
           </div>
 

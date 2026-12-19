@@ -13,14 +13,17 @@ export const BAKERY_ASSETS = {
 } as const;
 
 export function getDefaultImageByCategory(category: ProductCategory): string {
-  switch (category) {
-    case 'Puding':
-      return BAKERY_ASSETS.regalPudding;
-    case 'Hampers':
-      return BAKERY_ASSETS.hampersBox;
-    default:
-      return BAKERY_ASSETS.chocoCookie;
+  const lower = String(category || '').toLowerCase();
+  if (lower.includes('puding') || lower.includes('pudding')) {
+    return BAKERY_ASSETS.regalPudding;
   }
+  if (lower.includes('hampers') || lower.includes('gift') || lower.includes('box')) {
+    return BAKERY_ASSETS.hampersBox;
+  }
+  if (lower.includes('matcha')) {
+    return BAKERY_ASSETS.matchaCookie;
+  }
+  return BAKERY_ASSETS.chocoCookie;
 }
 
 export const PRODUCT_IMAGE_PRESETS = [

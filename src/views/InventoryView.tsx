@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Plus,
   Search,
@@ -9,6 +9,11 @@ import {
   Package,
   Boxes,
   X,
+  Upload,
+  Link2,
+  Image as ImageIcon,
+  Pencil,
+  Tags,
 } from 'lucide-react';
 import type {
   BmhpItem,
@@ -23,14 +28,184 @@ import type {
 import { formatDateTime, formatRp } from '../lib/format';
 import { ProductImage } from '../components/ProductImage';
 import { getDefaultImageByCategory, PRODUCT_IMAGE_PRESETS } from '../data/assets';
+import { compressProductImage } from '../lib/image';
+import { useToast } from '../components/ToastProvider';
+
+type PhotoSourceMode = 'upload' | 'url' | 'preset';
+
+interface ProductPhotoPickerProps {
+  value: string;
+  category: ProductCategory;
+  name: string;
+  onChange: (nextUrl: string) => void;
+}
+
+function ProductPhotoPicker({ value, category, name, onChange }: ProductPhotoPickerProps) {
+  const { showToast } = useToast();
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const detectMode = (url: string): PhotoSourceMode => {
+    if (url.startsWith('data:image/')) return 'upload';
+    if (PRODUCT_IMAGE_PRESETS.some((p) => p.url === url)) return 'preset';
+    if (/^https?:\/\//i.test(url)) return 'url';
+    return 'upload';
+  };
+
+  const [mode, setMode] = useState<PhotoSourceMode>(() => detectMode(value));
+  const [compressing, setCompressing] = useState(false);
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      showToast('Pilih file gambar (JPG, PNG, atau WebP).', 'error');
+      return;
+    }
+    setCompressing(true);
+    try {
+      const compressed = await compressProductImage(file);
+      onChange(compressed);
+      setMode('upload');
+      showToast('Foto produk berhasil dikompres dan siap disimpan.');
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Gagal memproses foto produk.', 'error');
+    } finally {
+      setCompressing(false);
+      if (fileRef.current) fileRef.current.value = '';
+    }
+  };
+
+  return (
+    <div className="bg-[#FDFBF7] border border-[#EAE0D2] rounded-xl p-3.5 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-[#231A16]">Foto Produk</span>
+        <div className="inline-flex p-0.5 bg-white border border-[#EAE0D2] rounded-lg text-[11px]">
+          <button
+            type="button"
+            onClick={() => setMode('upload')}
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
+              mode === 'upload' ? 'bg-[#231A16] text-white' : 'text-[#6B5B53] hover:text-[#231A16]'
+            }`}
+          >
+            <Upload className="w-3 h-3" />
+            Upload
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('url')}
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
+              mode === 'url' ? 'bg-[#231A16] text-white' : 'text-[#6B5B53] hover:text-[#231A16]'
+            }`}
+          >
+            <Link2 className="w-3 h-3" />
+            URL
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('preset')}
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
+              mode === 'preset' ? 'bg-[#231A16] text-white' : 'text-[#6B5B53] hover:text-[#231A16]'
+            }`}
+          >
+            <ImageIcon className="w-3 h-3" />
+            Preset
+          </button>
+        </div>
+      </div>
+
+      <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+        <ProductImage
+          src={value}
+          alt={name || 'Preview foto produk'}
+          category={category}
+          className="w-20 h-20 rounded-xl border border-[#EAE0D2] shrink-0"
+        />
+
+        <div className="flex-1 min-w-0 space-y-2">
+          {mode === 'upload' && (
+            <>
+              <input
+                ref={fileRef}
+                type="file"
+                accept="image/*"
+                onChange={handleFileChange}
+                className="hidden"
+              />
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={compressing}
+                  onClick={() => fileRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#231A16] hover:bg-[#3A2C25] disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  {compressing ? 'Mengompres...' : 'Pilih Foto dari Perangkat'}
+                </button>
+                {value && (
+                  <button
+                    type="button"
+                    onClick={() => onChange(getDefaultImageByCategory(category))}
+                    className="px-2.5 py-2 rounded-lg border border-[#EAE0D2] bg-white text-[11px] font-medium text-[#6B5B53] hover:text-[#231A16] cursor-pointer"
+                  >
+                    Pakai Default
+                  </button>
+                )}
+              </div>
+              <p className="text-[11px] text-[#6B5B53]">
+                Foto otomatis dikompres agar ringan di HP pelanggan dan langsung tayang di Katalog Online.
+              </p>
+            </>
+          )}
+
+          {mode === 'url' && (
+            <>
+              <input
+                type="url"
+                value={value.startsWith('data:') ? '' : value}
+                onChange={(e) => onChange(e.target.value)}
+                placeholder="https://contoh.com/foto-kue.jpg"
+                className="w-full rounded-lg border border-[#E2D6C5] bg-white px-3 py-2 text-xs outline-none focus:border-[#C26D1F]"
+              />
+              <p className="text-[11px] text-[#6B5B53]">
+                Tempel URL gambar berakhiran <code>https://</code> dari hosting foto atau Google Drive publik.
+              </p>
+            </>
+          )}
+
+          {mode === 'preset' && (
+            <>
+              <select
+                value={PRODUCT_IMAGE_PRESETS.some((p) => p.url === value) ? value : PRODUCT_IMAGE_PRESETS[0].url}
+                onChange={(e) => onChange(e.target.value)}
+                className="w-full rounded-lg border border-[#E2D6C5] bg-white px-3 py-2 text-xs outline-none focus:border-[#C26D1F]"
+              >
+                {PRODUCT_IMAGE_PRESETS.map((preset) => (
+                  <option key={preset.url} value={preset.url}>
+                    {preset.label}
+                  </option>
+                ))}
+              </select>
+              <p className="text-[11px] text-[#6B5B53]">
+                Pilih salah satu foto studio bawaan BuyaNoor.
+              </p>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
 
 interface InventoryViewProps {
   subTab: StockSubTab;
   onChangeSubTab: (sub: StockSubTab) => void;
+  categories: string[];
   products: PublicProduct[];
   costs: Record<string, ProductCost>;
   bmhpItems: BmhpItem[];
   bmhpMovements: BmhpMovement[];
+  onAddCategory: (categoryName: string) => Promise<void>;
+  onDeleteCategory: (categoryName: string, moveToCategory: string) => Promise<void>;
   onAddProduct: (payload: {
     name: string;
     category: ProductCategory;
@@ -41,6 +216,19 @@ interface InventoryViewProps {
     description: string;
     imageUrl: string;
   }) => Promise<void>;
+  onUpdateProduct: (
+    product: PublicProduct,
+    payload: {
+      name: string;
+      category: ProductCategory;
+      price: number;
+      hpp: number;
+      stock: number;
+      lowStockThreshold: number;
+      description: string;
+      imageUrl: string;
+    }
+  ) => Promise<void>;
   onAdjustProductStock: (product: PublicProduct, delta: number) => Promise<void>;
   onTogglePublish: (product: PublicProduct) => Promise<void>;
   onDeleteProduct: (productId: string) => Promise<void>;
@@ -65,11 +253,15 @@ interface InventoryViewProps {
 export function InventoryView({
   subTab,
   onChangeSubTab,
+  categories,
   products,
   costs,
   bmhpItems,
   bmhpMovements,
+  onAddCategory,
+  onDeleteCategory,
   onAddProduct,
+  onUpdateProduct,
   onAdjustProductStock,
   onTogglePublish,
   onDeleteProduct,
@@ -77,19 +269,39 @@ export function InventoryView({
   onAdjustBmhpStock,
   onDeleteBmhp,
 }: InventoryViewProps) {
+  const { showToast } = useToast();
   const [search, setSearch] = useState('');
   const [bmhpFilter, setBmhpFilter] = useState<'all' | 'bahan' | 'kemasan'>('all');
 
-  // Form produk jadi
+  // Panel Kelola Kategori
+  const [showCatPanel, setShowCatPanel] = useState(false);
+  const [newCatName, setNewCatName] = useState('');
+  const [catBusy, setCatBusy] = useState(false);
+  const [deleteCatTarget, setDeleteCatTarget] = useState<string | null>(null);
+  const [moveToCategory, setMoveToCategory] = useState<string>('');
+
+  // Form tambah produk jadi
   const [showProdForm, setShowProdForm] = useState(false);
   const [pName, setPName] = useState('');
-  const [pCat, setPCat] = useState<ProductCategory>('Cookies');
+  const [pCat, setPCat] = useState<ProductCategory>(categories[0] || 'Cookies');
   const [pPrice, setPPrice] = useState(15000);
   const [pHpp, setPHpp] = useState(9000);
   const [pStock, setPStock] = useState(12);
   const [pMin, setPMin] = useState(5);
   const [pDesc, setPDesc] = useState('');
   const [pImg, setPImg] = useState<string>(PRODUCT_IMAGE_PRESETS[0].url);
+
+  // Modal Edit Produk
+  const [editTarget, setEditTarget] = useState<PublicProduct | null>(null);
+  const [eName, setEName] = useState('');
+  const [eCat, setECat] = useState<ProductCategory>(categories[0] || 'Cookies');
+  const [ePrice, setEPrice] = useState(0);
+  const [eHpp, setEHpp] = useState(0);
+  const [eStock, setEStock] = useState(0);
+  const [eMin, setEMin] = useState(5);
+  const [eDesc, setEDesc] = useState('');
+  const [eImg, setEImg] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
 
   // Form BMHP
   const [showBmhpForm, setShowBmhpForm] = useState(false);
@@ -107,6 +319,12 @@ export function InventoryView({
   const [adjReason, setAdjReason] = useState<BmhpReason>('restock');
   const [adjNote, setAdjNote] = useState('');
 
+  useEffect(() => {
+    if (categories.length > 0 && !categories.includes(pCat)) {
+      setPCat(categories[0]);
+    }
+  }, [categories, pCat]);
+
   const q = search.trim().toLowerCase();
   const filteredProducts = products.filter(
     (p) => !q || p.name.toLowerCase().includes(q) || p.category.toLowerCase().includes(q)
@@ -123,6 +341,92 @@ export function InventoryView({
   const lowProdCount = products.filter((p) => p.stock <= p.lowStockThreshold).length;
   const lowBmhpCount = bmhpItems.filter((b) => b.stock <= b.minStock).length;
 
+  const openEditModal = (p: PublicProduct) => {
+    setEditTarget(p);
+    setEName(p.name);
+    setECat(p.category);
+    setEPrice(p.price);
+    setEHpp(costs[p.id]?.hpp ?? 0);
+    setEStock(p.stock);
+    setEMin(p.lowStockThreshold);
+    setEDesc(p.description);
+    setEImg(p.imageUrl || getDefaultImageByCategory(p.category));
+  };
+
+  const submitEditProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editTarget || !eName.trim()) return;
+    setSavingEdit(true);
+    try {
+      await onUpdateProduct(editTarget, {
+        name: eName.trim(),
+        category: eCat,
+        price: Math.max(0, Number(ePrice) || 0),
+        hpp: Math.max(0, Number(eHpp) || 0),
+        stock: Math.max(0, Number(eStock) || 0),
+        lowStockThreshold: Math.max(0, Number(eMin) || 0),
+        description: eDesc.trim() || `${eName.trim()} fresh homemade dari BuyaNoor.`,
+        imageUrl: eImg.trim() || getDefaultImageByCategory(eCat),
+      });
+      setEditTarget(null);
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleAddCategorySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = newCatName.trim();
+    if (!cleaned) return;
+    if (cleaned.length > 40) {
+      showToast('Nama kategori maksimal 40 karakter.', 'error');
+      return;
+    }
+    if (categories.some((c) => c.toLowerCase() === cleaned.toLowerCase())) {
+      showToast(`Kategori "${cleaned}" sudah tersedia.`, 'info');
+      return;
+    }
+    setCatBusy(true);
+    try {
+      await onAddCategory(cleaned);
+      setNewCatName('');
+    } finally {
+      setCatBusy(false);
+    }
+  };
+
+  const handleRequestDeleteCategory = async (cat: string) => {
+    if (categories.length <= 1) {
+      showToast('Minimal 1 kategori harus tetap tersedia.', 'error');
+      return;
+    }
+    const others = categories.filter((c) => c !== cat);
+    const usedCount = products.filter((p) => p.category === cat).length;
+    if (usedCount === 0) {
+      setCatBusy(true);
+      try {
+        await onDeleteCategory(cat, others[0]);
+      } finally {
+        setCatBusy(false);
+      }
+      return;
+    }
+    setDeleteCatTarget(cat);
+    setMoveToCategory(others[0]);
+  };
+
+  const confirmDeleteWithMigration = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deleteCatTarget || !moveToCategory) return;
+    setCatBusy(true);
+    try {
+      await onDeleteCategory(deleteCatTarget, moveToCategory);
+      setDeleteCatTarget(null);
+    } finally {
+      setCatBusy(false);
+    }
+  };
+
   const submitProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pName.trim()) return;
@@ -134,10 +438,11 @@ export function InventoryView({
       stock: Math.max(0, Number(pStock) || 0),
       lowStockThreshold: Math.max(0, Number(pMin) || 0),
       description: pDesc.trim() || `${pName.trim()} fresh homemade dari BuyaNoor.`,
-      imageUrl: pImg || getDefaultImageByCategory(pCat),
+      imageUrl: pImg.trim() || getDefaultImageByCategory(pCat),
     });
     setPName('');
     setPDesc('');
+    setPImg(getDefaultImageByCategory(pCat));
     setShowProdForm(false);
   };
 
@@ -174,6 +479,8 @@ export function InventoryView({
     setAdjNote('');
   };
 
+  const editCategories = categories.includes(eCat) ? categories : [eCat, ...categories];
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
@@ -184,17 +491,33 @@ export function InventoryView({
           </h2>
         </div>
 
-        <button
-          type="button"
-          onClick={() => (subTab === 'products' ? setShowProdForm((v) => !v) : setShowBmhpForm((v) => !v))}
-          className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#C26D1F] hover:bg-[#9C5312] text-white text-sm font-semibold transition-colors cursor-pointer self-start sm:self-auto"
-        >
-          <Plus className="w-4 h-4" />
-          {subTab === 'products' ? 'Tambah Produk Jadi' : 'Tambah Item BMHP'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          {subTab === 'products' && (
+            <button
+              type="button"
+              onClick={() => setShowCatPanel((v) => !v)}
+              className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                showCatPanel
+                  ? 'bg-[#231A16] border-[#231A16] text-white'
+                  : 'bg-white border-[#EAE0D2] hover:bg-[#F7F1E7] text-[#231A16]'
+              }`}
+            >
+              <Tags className="w-3.5 h-3.5" />
+              Kelola Kategori ({categories.length})
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => (subTab === 'products' ? setShowProdForm((v) => !v) : setShowBmhpForm((v) => !v))}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#C26D1F] hover:bg-[#9C5312] text-white text-sm font-semibold transition-colors cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            {subTab === 'products' ? 'Tambah Produk Jadi' : 'Tambah Item BMHP'}
+          </button>
+        </div>
       </div>
 
-      {/* Sub-Tab Selector: Produk Jadi vs BMHP / Bahan Baku & Kemasan */}
+      {/* Sub-Tab Selector: Produk Jadi vs BMHP */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="inline-flex p-1 rounded-xl bg-[#F7F1E7] border border-[#EAE0D2]">
           <button
@@ -242,6 +565,73 @@ export function InventoryView({
         </div>
       </div>
 
+      {/* Panel Kelola Kategori Dinamis */}
+      {subTab === 'products' && showCatPanel && (
+        <div className="bg-white border border-[#EAE0D2] rounded-2xl p-5 space-y-4">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h3 className="font-semibold text-sm text-[#231A16]">Kelola Kategori Produk</h3>
+              <p className="text-xs text-[#6B5B53] mt-0.5">
+                Tambah atau hapus kategori sesuai varian toko Anda. Perubahan langsung tampil di POS, Kalkulator HPP, Dashboard, dan Katalog Online.
+              </p>
+            </div>
+            <button type="button" onClick={() => setShowCatPanel(false)} className="text-[#6B5B53] hover:text-[#231A16] cursor-pointer">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <form onSubmit={handleAddCategorySubmit} className="flex flex-col sm:flex-row gap-2">
+            <input
+              required
+              value={newCatName}
+              onChange={(e) => setNewCatName(e.target.value)}
+              maxLength={40}
+              placeholder="Nama kategori baru (mis. Brownies, Dessert Box, Bolu)"
+              className="flex-1 rounded-xl border border-[#E2D6C5] bg-[#FDFBF7] px-3.5 py-2 text-sm outline-none focus:border-[#C26D1F]"
+            />
+            <button
+              type="submit"
+              disabled={catBusy || !newCatName.trim() || categories.length >= 20}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#231A16] hover:bg-[#C26D1F] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Tambah Kategori
+            </button>
+          </form>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {categories.map((cat) => {
+              const count = products.filter((p) => p.category === cat).length;
+              return (
+                <div
+                  key={cat}
+                  className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] text-xs"
+                >
+                  <div className="min-w-0">
+                    <p className="font-semibold text-[#231A16] truncate">{cat}</p>
+                    <p className="text-[11px] text-[#6B5B53] tabular-nums">{count} produk</p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={catBusy || categories.length <= 1}
+                    onClick={() => void handleRequestDeleteCategory(cat)}
+                    title={
+                      categories.length <= 1
+                        ? 'Minimal 1 kategori harus tersisa'
+                        : `Hapus kategori ${cat}`
+                    }
+                    className="p-1.5 rounded-lg text-[#8E7D74] hover:text-[#BE123C] hover:bg-rose-50 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                    aria-label={`Hapus kategori ${cat}`}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Form Tambah Produk Jadi */}
       {subTab === 'products' && showProdForm && (
         <form onSubmit={submitProduct} className="bg-white border border-[#EAE0D2] rounded-2xl p-5 space-y-4">
@@ -251,17 +641,19 @@ export function InventoryView({
               <X className="w-4 h-4" />
             </button>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
             <div>
               <label className="block text-xs font-medium text-[#6B5B53] mb-1">Nama Produk</label>
               <input required value={pName} onChange={(e) => setPName(e.target.value)} placeholder="Puding Mangga Vla" className="w-full rounded-xl border border-[#E2D6C5] px-3 py-2 text-sm outline-none focus:border-[#C26D1F]" />
             </div>
             <div>
               <label className="block text-xs font-medium text-[#6B5B53] mb-1">Kategori</label>
-              <select value={pCat} onChange={(e) => setPCat(e.target.value as ProductCategory)} className="w-full rounded-xl border border-[#E2D6C5] bg-white px-3 py-2 text-sm outline-none focus:border-[#C26D1F]">
-                <option value="Cookies">Cookies</option>
-                <option value="Puding">Puding</option>
-                <option value="Hampers">Hampers</option>
+              <select value={pCat} onChange={(e) => setPCat(e.target.value)} className="w-full rounded-xl border border-[#E2D6C5] bg-white px-3 py-2 text-sm outline-none focus:border-[#C26D1F]">
+                {categories.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
               </select>
             </div>
             <div>
@@ -280,21 +672,19 @@ export function InventoryView({
               <label className="block text-xs font-medium text-[#6B5B53] mb-1">Batas Notif Menipis</label>
               <input type="number" min={0} value={pMin} onChange={(e) => setPMin(Number(e.target.value) || 0)} className="w-full rounded-xl border border-[#E2D6C5] px-3 py-2 text-sm tabular-nums outline-none focus:border-[#C26D1F]" />
             </div>
-            <div>
-              <label className="block text-xs font-medium text-[#6B5B53] mb-1">Foto Produk</label>
-              <select value={pImg} onChange={(e) => setPImg(e.target.value)} className="w-full rounded-xl border border-[#E2D6C5] bg-white px-3 py-2 text-sm outline-none focus:border-[#C26D1F]">
-                {PRODUCT_IMAGE_PRESETS.map((preset) => (
-                  <option key={preset.url} value={preset.url}>
-                    {preset.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
+            <div className="sm:col-span-2 lg:col-span-3">
               <label className="block text-xs font-medium text-[#6B5B53] mb-1">Deskripsi Singkat</label>
               <input value={pDesc} onChange={(e) => setPDesc(e.target.value)} placeholder="Tampil di katalog online" className="w-full rounded-xl border border-[#E2D6C5] px-3 py-2 text-sm outline-none focus:border-[#C26D1F]" />
             </div>
           </div>
+
+          <ProductPhotoPicker
+            value={pImg}
+            category={pCat}
+            name={pName}
+            onChange={setPImg}
+          />
+
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setShowProdForm(false)} className="px-4 py-2 rounded-xl border border-[#EAE0D2] text-sm font-medium text-[#6B5B53] cursor-pointer">
               Batal
@@ -363,7 +753,7 @@ export function InventoryView({
       {subTab === 'products' && (
         <div className="bg-white border border-[#EAE0D2] rounded-2xl p-5">
           <div className="overflow-x-auto">
-            <table className="w-full text-sm text-left min-w-[680px]">
+            <table className="w-full text-sm text-left min-w-[700px]">
               <thead className="text-xs text-[#6B5B53] border-b border-[#EAE0D2]">
                 <tr>
                   <th className="pb-3 font-medium">Produk</th>
@@ -391,12 +781,19 @@ export function InventoryView({
                       <tr key={p.id} className="hover:bg-[#FDFBF7] transition-colors">
                         <td className="py-3 pr-3">
                           <div className="flex items-center gap-3">
-                            <ProductImage
-                              src={p.imageUrl}
-                              alt={p.name}
-                              category={p.category}
-                              className="w-11 h-11 rounded-lg shrink-0"
-                            />
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(p)}
+                              title="Ubah foto & detail produk"
+                              className="shrink-0 rounded-lg overflow-hidden cursor-pointer hover:opacity-85 transition-opacity"
+                            >
+                              <ProductImage
+                                src={p.imageUrl}
+                                alt={p.name}
+                                category={p.category}
+                                className="w-11 h-11 rounded-lg"
+                              />
+                            </button>
                             <div className="min-w-0">
                               <p className="font-semibold text-[#231A16] truncate">{p.name}</p>
                               <p className="text-xs text-[#6B5B53]">
@@ -461,14 +858,25 @@ export function InventoryView({
                           </button>
                         </td>
                         <td className="py-3 text-right">
-                          <button
-                            type="button"
-                            onClick={() => onDeleteProduct(p.id)}
-                            className="p-1.5 text-[#8E7D74] hover:text-[#B91C1C] cursor-pointer"
-                            aria-label={`Hapus ${p.name}`}
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(p)}
+                              className="p-1.5 rounded-lg text-[#6B5B53] hover:text-[#C26D1F] hover:bg-[#F7F1E7] cursor-pointer"
+                              aria-label={`Ubah foto dan detail ${p.name}`}
+                              title="Edit produk & ganti foto"
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDeleteProduct(p.id)}
+                              className="p-1.5 rounded-lg text-[#8E7D74] hover:text-[#B91C1C] hover:bg-rose-50 cursor-pointer"
+                              aria-label={`Hapus ${p.name}`}
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -626,6 +1034,188 @@ export function InventoryView({
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {/* Modal Edit Produk & Upload Foto Kustom */}
+      {editTarget && (
+        <div className="fixed inset-0 z-[70] bg-[#231A16]/50 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <form
+            onSubmit={submitEditProduct}
+            className="bg-white border border-[#EAE0D2] rounded-2xl max-w-xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="font-display text-lg font-semibold text-[#231A16]">
+                  Edit Produk &amp; Foto Katalog
+                </h3>
+                <p className="text-xs text-[#6B5B53] mt-0.5">
+                  Perubahan foto, kategori, harga, dan deskripsi langsung tayang di Katalog Online &amp; POS.
+                </p>
+              </div>
+              <button type="button" onClick={() => setEditTarget(null)} className="text-[#6B5B53] hover:text-[#231A16] cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <ProductPhotoPicker
+              value={eImg}
+              category={eCat}
+              name={eName}
+              onChange={setEImg}
+            />
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <label className="block text-xs font-medium text-[#6B5B53] mb-1">Nama Produk</label>
+                <input
+                  required
+                  value={eName}
+                  onChange={(e) => setEName(e.target.value)}
+                  className="w-full rounded-xl border border-[#E2D6C5] px-3 py-2 text-sm outline-none focus:border-[#C26D1F]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#6B5B53] mb-1">Kategori</label>
+                <select
+                  value={eCat}
+                  onChange={(e) => setECat(e.target.value)}
+                  className="w-full rounded-xl border border-[#E2D6C5] bg-white px-3 py-2 text-sm outline-none focus:border-[#C26D1F]"
+                >
+                  {editCategories.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#6B5B53] mb-1">Harga Jual (Rp)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={ePrice}
+                  onChange={(e) => setEPrice(Number(e.target.value) || 0)}
+                  className="w-full rounded-xl border border-[#E2D6C5] px-3 py-2 text-sm tabular-nums outline-none focus:border-[#C26D1F]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#6B5B53] mb-1">Modal HPP (Rp)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={eHpp}
+                  onChange={(e) => setEHpp(Number(e.target.value) || 0)}
+                  className="w-full rounded-xl border border-[#E2D6C5] px-3 py-2 text-sm tabular-nums outline-none focus:border-[#C26D1F]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#6B5B53] mb-1">Sisa Stok</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={eStock}
+                  onChange={(e) => setEStock(Number(e.target.value) || 0)}
+                  className="w-full rounded-xl border border-[#E2D6C5] px-3 py-2 text-sm tabular-nums outline-none focus:border-[#C26D1F]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#6B5B53] mb-1">Batas Notif Menipis</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={eMin}
+                  onChange={(e) => setEMin(Number(e.target.value) || 0)}
+                  className="w-full rounded-xl border border-[#E2D6C5] px-3 py-2 text-sm tabular-nums outline-none focus:border-[#C26D1F]"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-[#6B5B53] mb-1">Deskripsi Produk</label>
+                <textarea
+                  rows={2}
+                  value={eDesc}
+                  onChange={(e) => setEDesc(e.target.value)}
+                  className="w-full rounded-xl border border-[#E2D6C5] px-3 py-2 text-sm outline-none focus:border-[#C26D1F]"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setEditTarget(null)}
+                className="py-2.5 rounded-xl border border-[#EAE0D2] text-sm font-semibold text-[#231A16] cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={savingEdit}
+                className="py-2.5 rounded-xl bg-[#C26D1F] hover:bg-[#9C5312] disabled:opacity-60 text-white text-sm font-semibold cursor-pointer"
+              >
+                {savingEdit ? 'Menyimpan...' : 'Simpan Perubahan'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal Migrasi & Hapus Kategori Terpakai */}
+      {deleteCatTarget && (
+        <div className="fixed inset-0 z-[75] bg-[#231A16]/50 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <form
+            onSubmit={confirmDeleteWithMigration}
+            className="bg-white border border-[#EAE0D2] rounded-2xl max-w-sm w-full p-6 space-y-4 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="font-display text-lg font-semibold text-[#231A16]">
+                  Pindahkan Produk &amp; Hapus Kategori
+                </h3>
+                <p className="text-xs text-[#6B5B53] mt-1">
+                  Kategori <strong>{deleteCatTarget}</strong> masih dipakai oleh{' '}
+                  <strong>{products.filter((p) => p.category === deleteCatTarget).length} produk</strong>. Pilih kategori tujuan sebelum dihapus.
+                </p>
+              </div>
+              <button type="button" onClick={() => setDeleteCatTarget(null)} className="text-[#6B5B53] hover:text-[#231A16] cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-[#6B5B53] mb-1">Pindahkan produk ke kategori</label>
+              <select
+                value={moveToCategory}
+                onChange={(e) => setMoveToCategory(e.target.value)}
+                className="w-full rounded-xl border border-[#E2D6C5] bg-white px-3 py-2.5 text-sm outline-none focus:border-[#C26D1F]"
+              >
+                {categories
+                  .filter((c) => c !== deleteCatTarget)
+                  .map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+              </select>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setDeleteCatTarget(null)}
+                className="py-2.5 rounded-xl border border-[#EAE0D2] text-sm font-semibold text-[#231A16] cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={catBusy}
+                className="py-2.5 rounded-xl bg-[#BE123C] hover:bg-[#9F1239] disabled:opacity-60 text-white text-sm font-semibold cursor-pointer"
+              >
+                {catBusy ? 'Memproses...' : 'Pindahkan & Hapus'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

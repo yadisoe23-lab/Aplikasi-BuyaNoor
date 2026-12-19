@@ -9,7 +9,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-app.use(express.json({ limit: '8mb' }));
+app.use(express.json({ limit: '12mb' }));
 
 const PORT = Number(process.env.PORT) || 3000;
 
@@ -24,10 +24,17 @@ function getGeminiClient(): GoogleGenAI {
   });
 }
 
+interface FlyerProductInput {
+  name?: string;
+  category?: string;
+  price?: string;
+}
+
 interface ContentRequestBody {
   productName?: string;
   category?: string;
   price?: string;
+  products?: FlyerProductInput[];
   promo?: string;
   orderInfo?: string;
   contact?: string;
@@ -36,16 +43,46 @@ interface ContentRequestBody {
   sellingPoints?: string;
 }
 
+function normalizeProductList(
+  rawList: FlyerProductInput[] | undefined,
+  fallback: { name?: string; category?: string; price?: string }
+): Array<{ name: string; category: string; price: string }> {
+  const cleaned = Array.isArray(rawList)
+    ? rawList
+        .map((item) => ({
+          name: String(item?.name ?? '').trim().slice(0, 120),
+          category: String(item?.category ?? 'Cookies').trim().slice(0, 40) || 'Cookies',
+          price: String(item?.price ?? 'Rp 15.000 / pcs').trim().slice(0, 60) || 'Rp 15.000 / pcs',
+        }))
+        .filter((item) => item.name.length > 0)
+        .slice(0, 6)
+    : [];
+
+  if (cleaned.length > 0) return cleaned;
+
+  const fallbackName = String(fallback.name ?? '').trim().slice(0, 120);
+  if (!fallbackName) return [];
+  return [
+    {
+      name: fallbackName,
+      category: String(fallback.category ?? 'Cookies').trim().slice(0, 40) || 'Cookies',
+      price: String(fallback.price ?? 'Rp 15.000 / pcs').trim().slice(0, 60) || 'Rp 15.000 / pcs',
+    },
+  ];
+}
+
 app.post('/api/ai/content', async (req, res) => {
   try {
     const body = (req.body ?? {}) as ContentRequestBody;
-    const productName = String(body.productName ?? '').trim().slice(0, 120);
-    if (!productName) {
-      return res.status(400).json({ error: 'Nama produk wajib diisi.' });
+    const items = normalizeProductList(body.products, {
+      name: body.productName,
+      category: body.category,
+      price: body.price,
+    });
+    if (items.length === 0) {
+      return res.status(400).json({ error: 'Minimal satu nama produk wajib diisi.' });
     }
 
-    const category = String(body.category ?? 'Cookies').trim().slice(0, 40);
-    const price = String(body.price ?? 'Rp 15.000 / pcs').trim().slice(0, 60);
     const promo = String(body.promo ?? 'Fresh from Oven').trim().slice(0, 80);
     const orderInfo = String(body.orderInfo ?? 'Ready Stock & Open PO • Bisa QRIS').trim().slice(0, 140);
     const contact = String(body.contact ?? '@buyanoor').trim().slice(0, 120);
@@ -69,16 +106,22 @@ app.post('/api/ai/content', async (req, res) => {
 
     const ai = getGeminiClient();
 
+    const productSection =
+      items.length === 1
+        ? `- Nama Produk: ${items[0].name}\n- Kategori: ${items[0].category}\n- Harga: ${items[0].price}`
+        : `- Daftar Produk dalam Paket/Katalog Promo (${items.length} menu):\n${items
+            .map((p, idx) => `  ${idx + 1}. ${p.name} (${p.category}) — ${p.price}`)
+            .join('\n')}`;
+
     const prompt = `Buatkan paket konten pemasaran siap pakai dalam Bahasa Indonesia untuk produk bakery UMKM bernama BuyaNoor:
-- Nama Produk: ${productName}
-- Kategori: ${category}
-- Harga: ${price}
+${productSection}
 - Promo/Badge: ${promo}
 - Info Order: ${orderInfo}
 - Kontak/Akun: ${contact}
 - Keunggulan Tambahan: ${sellingPoints || 'Dibuat fresh setiap hari dengan bahan pilihan, tekstur lembut dan rasa pas tidak bikin eneg.'}
 - Platform Target: ${platformLabel}
 - Gaya Bahasa: ${toneLabel}
+${items.length > 1 ? '\nCatatan: Karena ini promosi multi-produk, sebutkan semua menu beserta harganya secara rapi di caption agar pembeli mudah memilih, dan buat imagePrompt/videoPrompt bertema flatlay atau showcase beberapa menu sekaligus.' : ''}
 
 Hasilkan output JSON terstruktur yang natural, realistis untuk pembeli Indonesia, tidak berlebihan, dan langsung siap disalin.`;
 
@@ -103,7 +146,7 @@ Hasilkan output JSON terstruktur yang natural, realistis untuk pembeli Indonesia
             },
             caption: {
               type: 'string',
-              description: 'Caption lengkap berisi hook, cerita singkat rasa/tekstur, info harga/promo, dan CTA jelas.',
+              description: 'Caption lengkap berisi hook, cerita singkat rasa/tekstur, daftar produk & harga, promo, dan CTA jelas.',
             },
             cta: {
               type: 'string',
@@ -151,6 +194,7 @@ interface FlyerRequestBody {
   productName?: string;
   category?: string;
   price?: string;
+  products?: FlyerProductInput[];
   promo?: string;
   orderInfo?: string;
   contact?: string;
@@ -158,6 +202,7 @@ interface FlyerRequestBody {
   ratio?: '1:1' | '4:5' | '9:16';
   referenceImageBase64?: string;
   referenceImageMime?: string;
+  referenceImages?: Array<{ base64?: string; mime?: string }>;
 }
 
 const ALLOWED_RATIOS = new Set(['1:1', '4:5', '9:16']);
@@ -166,13 +211,15 @@ const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 app.post('/api/ai/flyer', async (req, res) => {
   try {
     const body = (req.body ?? {}) as FlyerRequestBody;
-    const productName = String(body.productName ?? '').trim().slice(0, 120);
-    if (!productName) {
-      return res.status(400).json({ error: 'Nama produk wajib diisi untuk membuat flyer AI.' });
+    const items = normalizeProductList(body.products, {
+      name: body.productName,
+      category: body.category,
+      price: body.price,
+    });
+    if (items.length === 0) {
+      return res.status(400).json({ error: 'Minimal satu nama produk wajib diisi untuk membuat flyer AI.' });
     }
 
-    const category = String(body.category ?? 'Cookies').trim().slice(0, 40);
-    const price = String(body.price ?? 'Rp 15.000 / pcs').trim().slice(0, 60);
     const promo = String(body.promo ?? 'FRESH FROM OVEN').trim().slice(0, 80);
     const orderInfo = String(body.orderInfo ?? 'Ready Stock & Open PO • Bisa QRIS').trim().slice(0, 120);
     const contact = String(body.contact ?? '@buyanoor').trim().slice(0, 100);
@@ -186,36 +233,67 @@ app.post('/api/ai/flyer', async (req, res) => {
     };
     const paletteDesc = stylePalette[body.style ?? 'caramel'] ?? stylePalette.caramel;
 
-    const hasRef =
+    const validRefs: Array<{ base64: string; mime: string }> = [];
+    if (Array.isArray(body.referenceImages)) {
+      for (const ref of body.referenceImages) {
+        if (
+          typeof ref?.base64 === 'string' &&
+          ref.base64.length > 0 &&
+          ref.base64.length <= 2_500_000 &&
+          ALLOWED_IMAGE_MIMES.has(ref.mime ?? '')
+        ) {
+          validRefs.push({ base64: ref.base64, mime: ref.mime as string });
+          if (validRefs.length >= 6) break;
+        }
+      }
+    } else if (
       typeof body.referenceImageBase64 === 'string' &&
       body.referenceImageBase64.length > 0 &&
       body.referenceImageBase64.length <= 6_500_000 &&
-      ALLOWED_IMAGE_MIMES.has(body.referenceImageMime ?? '');
+      ALLOWED_IMAGE_MIMES.has(body.referenceImageMime ?? '')
+    ) {
+      validRefs.push({
+        base64: body.referenceImageBase64,
+        mime: body.referenceImageMime as string,
+      });
+    }
 
-    const textPrompt = `Design a finished, high-converting commercial bakery promotional flyer poster for an Indonesian artisan dessert brand "BuyaNoor".
-Visual style: ${paletteDesc}. Clean modern editorial layout with generous spacing, sharp legible typography, subtle decorative warmth, and a mouth-watering hero photograph of ${productName} (${category}) in the center${hasRef ? ' faithfully matching the provided reference product photo' : ''}.
+    const hasRefs = validRefs.length > 0;
+    const textPrompt =
+      items.length === 1
+        ? `Design a finished, high-converting commercial bakery promotional flyer poster for an Indonesian artisan dessert brand "BuyaNoor".
+Visual style: ${paletteDesc}. Clean modern editorial layout with generous spacing, sharp legible typography, subtle decorative warmth, and a mouth-watering hero photograph of ${items[0].name} (${items[0].category}) in the center${hasRefs ? ' faithfully matching the provided reference product photo' : ''}.
 Include ONLY the following exact, crisp, misspelled-free Indonesian text cleanly arranged on the poster:
 - Small top brand mark: "BUYANOOR"
 - Promo badge: "${promo.toUpperCase()}"
-- Main product title (large serif): "${productName}"
-- Highlighted price tag: "${price}"
+- Main product title (large serif): "${items[0].name}"
+- Highlighted price tag: "${items[0].price}"
 - Clean footer order bar: "${orderInfo}" and "${contact}"
-Ensure every word is spelled accurately, high contrast, properly aligned inside safe margins, no watermarks, no extra random gibberish text, no UI frames.`;
+Ensure every word is spelled accurately, high contrast, properly aligned inside safe margins, no watermarks, no extra random gibberish text, no UI frames.`
+        : `Design a finished, high-converting multi-product commercial bakery catalog flyer poster for an Indonesian artisan dessert brand "BuyaNoor".
+Visual style: ${paletteDesc}. Clean modern editorial grid layout showcasing all ${items.length} products in balanced, neatly framed cards with appetizing studio food photography${hasRefs ? ' faithfully incorporating and matching the provided reference product photos' : ''}, generous margins, and sharp legible typography.
+Include ONLY the following exact, crisp, misspelled-free Indonesian text cleanly arranged on the poster:
+- Top brand mark: "BUYANOOR"
+- Top promo badge: "${promo.toUpperCase()}"
+- Display all ${items.length} product cards in an organized grid, each showing its photo, exact product title, and price tag:
+${items.map((p, idx) => `  ${idx + 1}. Title: "${p.name}" (${p.category}) — Price: "${p.price}"`).join('\n')}
+- Clean footer order bar at the bottom: "${orderInfo}" and "${contact}"
+Ensure every single product name and price is spelled accurately without missing items, high contrast, cleanly aligned inside safe margins, no watermarks, no extra gibberish text, no UI frames.`;
 
     const ai = getGeminiClient();
 
     const interaction = await ai.interactions.create({
       model: 'gemini-3.1-flash-lite-image',
       store: false,
-      input: hasRef
+      input: hasRefs
         ? [
+            ...validRefs.map((ref) => ({
+              type: 'image' as const,
+              data: ref.base64,
+              mime_type: ref.mime,
+            })),
             {
-              type: 'image',
-              data: body.referenceImageBase64 as string,
-              mime_type: body.referenceImageMime as string,
-            },
-            {
-              type: 'text',
+              type: 'text' as const,
               text: textPrompt,
             },
           ]

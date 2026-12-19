@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Cookie } from 'lucide-react';
 import type { ProductCategory } from '../types';
 import { getDefaultImageByCategory } from '../data/assets';
@@ -13,6 +13,10 @@ interface ProductImageProps {
 export function ProductImage({ src, alt, category, className = '' }: ProductImageProps) {
   const [failed, setFailed] = useState(false);
   const resolved = src && src.trim().length > 0 ? src : getDefaultImageByCategory(category);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [resolved]);
 
   if (failed) {
     return (

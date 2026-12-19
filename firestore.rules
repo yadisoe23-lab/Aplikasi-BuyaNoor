@@ -100,14 +100,15 @@ service cloud.firestore {
         'lowStockThreshold', 'isPublished', 'description', 'imageUrl', 'updatedAt'
       ])
       && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
-      && data.category in ['Cookies', 'Puding', 'Hampers']
+      && data.category is string && data.category.size() >= 1 && data.category.size() <= 40
       && data.price is number && data.price >= 0 && data.price <= 100000000
       && data.stock is number && data.stock >= 0 && data.stock <= 1000000
       && data.sold is number && data.sold >= 0 && data.sold <= 10000000
       && data.lowStockThreshold is number && data.lowStockThreshold >= 0 && data.lowStockThreshold <= 100000
       && data.isPublished is bool
       && data.description is string && data.description.size() <= 500
-      && data.imageUrl is string && data.imageUrl.size() <= 500
+      && data.imageUrl is string && data.imageUrl.size() <= 380000
+      && (data.imageUrl == '' || data.imageUrl.matches('^(/src/assets/|/assets/|https?://|data:image/(jpeg|jpg|png|webp);base64,).*'))
       && isValidTimestamp(data.updatedAt);
     }
 
@@ -156,7 +157,7 @@ service cloud.firestore {
         'isTimerMode', 'ingredients', 'packing', 'production', 'updatedAt'
       ])
       && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
-      && data.category in ['Cookies', 'Puding', 'Hampers']
+      && data.category is string && data.category.size() >= 1 && data.category.size() <= 40
       && data.yieldQty is number && data.yieldQty >= 1 && data.yieldQty <= 100000
       && data.marginPercent is number && data.marginPercent >= 0 && data.marginPercent <= 1000
       && data.prodMinutes is number && data.prodMinutes >= 0 && data.prodMinutes <= 10000
@@ -254,6 +255,7 @@ service cloud.firestore {
         'storeLat', 'storeLng', 'storeAddressLabel',
         'shippingBaseFee', 'shippingBaseKm', 'shippingPerKm', 'shippingMaxKm',
         'shippingZones',
+        'categories',
         'storeLogoUrl', 'storeImageUrl', 'footerText', 'showFooterInstagram', 'showFooterContact',
         'updatedAt'
       ])
@@ -276,6 +278,7 @@ service cloud.firestore {
       && (!('shippingPerKm' in data) || (data.shippingPerKm is number && data.shippingPerKm >= 0 && data.shippingPerKm <= 1000000))
       && (!('shippingMaxKm' in data) || (data.shippingMaxKm is number && data.shippingMaxKm >= 0 && data.shippingMaxKm <= 500))
       && (!('shippingZones' in data) || (data.shippingZones is list && data.shippingZones.size() <= 15 && (data.shippingZones.size() == 0 || data.shippingZones[0] is map)))
+      && (!('categories' in data) || (data.categories is list && data.categories.size() >= 1 && data.categories.size() <= 20 && data.categories[0] is string && data.categories[0].size() >= 1 && data.categories[0].size() <= 40))
       && (!('storeLogoUrl' in data) || (data.storeLogoUrl is string && data.storeLogoUrl.size() <= 150000))
       && (!('storeImageUrl' in data) || (data.storeImageUrl is string && data.storeImageUrl.size() <= 480000))
       && (!('footerText' in data) || (data.footerText is string && data.footerText.size() <= 140))
@@ -411,12 +414,18 @@ service cloud.firestore {
       allow delete: if isValidId(notifId) && isAdminKasir();
     }
 
-    // Public store config (Admin manages)
+    // Public store config (Admin manages full config; Admin Kasir can manage categories)
     match /publicStoreConfig/{configId} {
       allow get: if isValidId(configId) && configId == 'default';
       allow list: if isAdmin();
-      allow create: if isValidId(configId) && configId == 'default' && isAdmin() && isValidPublicStoreConfig(incoming()) && incoming().updatedAt == request.time;
-      allow update: if isValidId(configId) && configId == 'default' && isAdmin() && isValidPublicStoreConfig(incoming()) && incoming().updatedAt == request.time;
+      allow create: if isValidId(configId) && configId == 'default' && isValidPublicStoreConfig(incoming()) && incoming().updatedAt == request.time && (
+        isAdmin() ||
+        (isAdminKasir() && !('qrisPayload' in incoming() && incoming().qrisPayload != '') && !('bankAccountNumber' in incoming() && incoming().bankAccountNumber != ''))
+      );
+      allow update: if isValidId(configId) && configId == 'default' && isValidPublicStoreConfig(incoming()) && incoming().updatedAt == request.time && (
+        isAdmin() ||
+        (isAdminKasir() && incoming().diff(existing()).affectedKeys().hasOnly(['categories', 'updatedAt']))
+      );
       allow delete: if false;
     }
 

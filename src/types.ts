@@ -1,6 +1,8 @@
 import type { Timestamp } from 'firebase/firestore';
 
-export type ProductCategory = 'Cookies' | 'Puding' | 'Hampers';
+export type ProductCategory = string;
+
+export const DEFAULT_CATEGORIES: string[] = ['Cookies', 'Puding', 'Hampers'];
 
 export type UserRole = 'admin' | 'admin_kasir' | 'kasir';
 
@@ -190,6 +192,7 @@ export interface PublicStoreConfig {
   shippingPerKm?: number;
   shippingMaxKm?: number;
   shippingZones?: ShippingZone[];
+  categories?: string[];
   storeLogoUrl?: string;
   storeImageUrl?: string;
   footerText?: string;

@@ -47,32 +47,33 @@ import { seedInitialStoreData } from './lib/seed';
 import { formatRp, playSoftChime, slugId } from './lib/format';
 import { DEFAULT_SHIPPING_ZONES, emailToKey } from './lib/shipping';
 import { BAKERY_ASSETS, getDefaultImageByCategory } from './data/assets';
-import type {
-  AdminTab,
-  BmhpItem,
-  BmhpMovement,
-  BmhpReason,
-  BmhpType,
-  DeliveryType,
-  HppDraft,
-  HppIngredientRow,
-  NotificationItem,
-  NotificationTargetTab,
-  OnlineOrder,
-  OnlinePaymentMethod,
-  OrderItem,
-  OrderStatus,
-  PaymentMethod,
-  PrivateSettings,
-  ProductCategory,
-  ProductCost,
-  PublicProduct,
-  PublicStoreConfig,
-  ReceiptData,
-  StockSubTab,
-  TeamMember,
-  TransactionRecord,
-  UserRole,
+import {
+  DEFAULT_CATEGORIES,
+  type AdminTab,
+  type BmhpItem,
+  type BmhpMovement,
+  type BmhpReason,
+  type BmhpType,
+  type DeliveryType,
+  type HppDraft,
+  type HppIngredientRow,
+  type NotificationItem,
+  type NotificationTargetTab,
+  type OnlineOrder,
+  type OnlinePaymentMethod,
+  type OrderItem,
+  type OrderStatus,
+  type PaymentMethod,
+  type PrivateSettings,
+  type ProductCategory,
+  type ProductCost,
+  type PublicProduct,
+  type PublicStoreConfig,
+  type ReceiptData,
+  type StockSubTab,
+  type TeamMember,
+  type TransactionRecord,
+  type UserRole,
 } from './types';
 import { useToast } from './components/ToastProvider';
 import { NotificationBell } from './components/NotificationBell';
@@ -105,6 +106,7 @@ const DEFAULT_PUBLIC_CONFIG: PublicStoreConfig = {
   shippingPerKm: 3000,
   shippingMaxKm: 20,
   shippingZones: DEFAULT_SHIPPING_ZONES,
+  categories: [...DEFAULT_CATEGORIES],
   storeLogoUrl: '',
   storeImageUrl: '',
   footerText: 'Cookies & Puding Homemade',
@@ -296,6 +298,13 @@ export default function App() {
               Array.isArray(d.shippingZones) && d.shippingZones.length > 0
                 ? d.shippingZones
                 : DEFAULT_SHIPPING_ZONES,
+            categories:
+              Array.isArray(d.categories) && d.categories.length > 0
+                ? d.categories
+                    .map((c) => String(c || '').trim())
+                    .filter((c) => c.length > 0)
+                    .slice(0, 20)
+                : [...DEFAULT_CATEGORIES],
             storeLogoUrl: d.storeLogoUrl || '',
             storeImageUrl: d.storeImageUrl || '',
             footerText: typeof d.footerText === 'string' ? d.footerText : DEFAULT_PUBLIC_CONFIG.footerText,
@@ -891,6 +900,151 @@ export default function App() {
       );
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `publicProducts/${product.id}`);
+    }
+  };
+
+  const handleUpdateProduct = async (
+    product: PublicProduct,
+    payload: {
+      name: string;
+      category: ProductCategory;
+      price: number;
+      hpp: number;
+      stock: number;
+      lowStockThreshold: number;
+      description: string;
+      imageUrl: string;
+    }
+  ) => {
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'publicProducts', product.id), {
+        name: payload.name,
+        category: payload.category,
+        price: payload.price,
+        stock: payload.stock,
+        sold: product.sold,
+        lowStockThreshold: payload.lowStockThreshold,
+        isPublished: product.isPublished,
+        description: payload.description,
+        imageUrl: payload.imageUrl,
+        updatedAt: serverTimestamp(),
+      });
+      const margin =
+        payload.hpp > 0
+          ? Math.round(((payload.price - payload.hpp) / payload.hpp) * 100)
+          : 0;
+      batch.set(doc(db, 'productCosts', product.id), {
+        productId: product.id,
+        hpp: payload.hpp,
+        targetMargin: Math.max(0, Math.min(1000, margin)),
+        lastBatchYield: Math.max(
+          1,
+          costs[product.id]?.lastBatchYield ?? Math.max(1, payload.stock)
+        ),
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+      showToast(`Produk "${payload.name}" berhasil diperbarui.`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `publicProducts/${product.id}`);
+    }
+  };
+
+  const activeCategories =
+    publicConfig.categories && publicConfig.categories.length > 0
+      ? publicConfig.categories
+      : DEFAULT_CATEGORIES;
+
+  const handleAddCategory = async (categoryName: string) => {
+    const clean = categoryName.trim().slice(0, 40);
+    if (!clean) return;
+    if (activeCategories.some((c) => c.toLowerCase() === clean.toLowerCase())) {
+      showToast(`Kategori "${clean}" sudah ada.`, 'info');
+      return;
+    }
+    if (activeCategories.length >= 20) {
+      showToast('Maksimal 20 kategori produk.', 'error');
+      return;
+    }
+    const nextCategories = [...activeCategories, clean];
+    try {
+      const configRef = doc(db, 'publicStoreConfig', 'default');
+      const snap = await getDoc(configRef);
+      if (snap.exists()) {
+        await updateDoc(configRef, {
+          categories: nextCategories,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(configRef, {
+          storeName: publicConfig.storeName,
+          whatsappNumber: publicConfig.whatsappNumber,
+          instagramHandle: publicConfig.instagramHandle,
+          promoText: publicConfig.promoText,
+          deliveryNote: publicConfig.deliveryNote,
+          isStoreOpen: publicConfig.isStoreOpen,
+          categories: nextCategories,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      showToast(`Kategori "${clean}" ditambahkan.`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'publicStoreConfig/default');
+    }
+  };
+
+  const handleDeleteCategory = async (categoryName: string, moveToCategory: string) => {
+    if (activeCategories.length <= 1) {
+      showToast('Minimal harus ada 1 kategori aktif.', 'error');
+      return;
+    }
+    const nextCategories = activeCategories.filter((c) => c !== categoryName);
+    const affectedProducts = products.filter((p) => p.category === categoryName);
+    const safeTarget =
+      moveToCategory && nextCategories.includes(moveToCategory)
+        ? moveToCategory
+        : nextCategories[0];
+
+    try {
+      const configRef = doc(db, 'publicStoreConfig', 'default');
+      const snap = await getDoc(configRef);
+      const batch = writeBatch(db);
+
+      affectedProducts.forEach((p) => {
+        batch.update(doc(db, 'publicProducts', p.id), {
+          category: safeTarget,
+          updatedAt: serverTimestamp(),
+        });
+      });
+
+      if (snap.exists()) {
+        batch.update(configRef, {
+          categories: nextCategories,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(configRef, {
+          storeName: publicConfig.storeName,
+          whatsappNumber: publicConfig.whatsappNumber,
+          instagramHandle: publicConfig.instagramHandle,
+          promoText: publicConfig.promoText,
+          deliveryNote: publicConfig.deliveryNote,
+          isStoreOpen: publicConfig.isStoreOpen,
+          categories: nextCategories,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      await batch.commit();
+      showToast(
+        affectedProducts.length > 0
+          ? `Kategori "${categoryName}" dihapus dan ${affectedProducts.length} produk dipindahkan ke "${safeTarget}".`
+          : `Kategori "${categoryName}" dihapus.`,
+        'info'
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'publicStoreConfig/default');
     }
   };
 
@@ -1658,6 +1812,7 @@ export default function App() {
               <DashboardView
                 storeName={publicConfig.storeName}
                 storeImageUrl={publicConfig.storeImageUrl}
+                categories={activeCategories}
                 products={products}
                 costs={costs}
                 bmhpItems={bmhpItems}
@@ -1675,6 +1830,7 @@ export default function App() {
 
             {activeTab === 'hpp' && isAdminKasir && (
               <HppCalculatorView
+                categories={activeCategories}
                 bmhpItems={bmhpItems}
                 savedDraft={hppDraft}
                 onSaveDraft={handleSaveHppDraft}
@@ -1690,11 +1846,15 @@ export default function App() {
               <InventoryView
                 subTab={stockSubTab}
                 onChangeSubTab={setStockSubTab}
+                categories={activeCategories}
                 products={products}
                 costs={costs}
                 bmhpItems={bmhpItems}
                 bmhpMovements={bmhpMovements}
+                onAddCategory={handleAddCategory}
+                onDeleteCategory={handleDeleteCategory}
                 onAddProduct={handleAddProduct}
+                onUpdateProduct={handleUpdateProduct}
                 onAdjustProductStock={handleAdjustProductStock}
                 onTogglePublish={handleTogglePublish}
                 onDeleteProduct={handleDeleteProduct}
@@ -1706,6 +1866,7 @@ export default function App() {
 
             {activeTab === 'pos' && (
               <PosView
+                categories={activeCategories}
                 products={products}
                 transactions={transactions}
                 sessionReceipts={sessionReceipts}
@@ -1731,6 +1892,7 @@ export default function App() {
 
             {activeTab === 'ai' && isAdminKasir && (
               <AiFlyerView
+                categories={activeCategories}
                 products={products}
                 initialData={flyerSeed}
                 storeName={publicConfig.storeName}
