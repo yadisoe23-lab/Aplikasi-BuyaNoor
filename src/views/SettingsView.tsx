@@ -41,53 +41,78 @@ import { slugId } from '../lib/format';
 import { BAKERY_ASSETS } from '../data/assets';
 import { StoreLogo } from '../components/StoreLogo';
 
-const APPS_SCRIPT_CODE = `function doPost(e) {
+const APPS_SCRIPT_CODE = `function setupSheetsManual() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var d = JSON.parse(e.postData.contents);
+  var tSheet = ss.getSheetByName("Transaksi") || ss.insertSheet("Transaksi");
+  if (tSheet.getLastRow() === 0) {
+    tSheet.appendRow(["No. Order", "Tanggal", "Sumber", "Pelanggan", "Rincian Item", "Metode", "Total (Rp)", "Estimasi Laba (Rp)", "Status", "Petugas / Kasir"]);
+  }
+  var bSheet = ss.getSheetByName("Riwayat BMHP") || ss.insertSheet("Riwayat BMHP");
+  if (bSheet.getLastRow() === 0) {
+    bSheet.appendRow(["ID Log", "Tanggal", "Nama Bahan / Kemasan", "Jenis", "Alasan", "Perubahan", "Satuan", "Stok Akhir", "Petugas", "Catatan"]);
+  }
+}
 
-  if (d.target === "bmhp") {
-    var bSheet = ss.getSheetByName("Riwayat BMHP") || ss.insertSheet("Riwayat BMHP");
-    if (bSheet.getLastRow() === 0) {
-      bSheet.appendRow(["ID Log", "Tanggal", "Nama Bahan / Kemasan", "Jenis", "Alasan", "Perubahan", "Satuan", "Stok Akhir", "Petugas", "Catatan"]);
+function doPost(e) {
+  try {
+    if (!e || !e.postData || !e.postData.contents) {
+      return ContentService.createTextOutput(JSON.stringify({
+        ok: false,
+        error: "Jangan klik Jalankan pada doPost. Pilih fungsi setupSheetsManual untuk membuat tab awal, atau kirim data dari aplikasi BuyaNoor."
+      })).setMimeType(ContentService.MimeType.JSON);
     }
-    var bLast = bSheet.getLastRow();
-    if (d.movementId && bLast > 1) {
-      var bIds = bSheet.getRange(2, 1, bLast - 1, 1).getValues();
-      for (var j = bIds.length - 1; j >= 0; j--) {
-        if (String(bIds[j][0]) === String(d.movementId)) {
-          return ContentService.createTextOutput(JSON.stringify({ ok: true, updated: true }))
+
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var d = JSON.parse(e.postData.contents);
+
+    if (d.target === "bmhp") {
+      var bSheet = ss.getSheetByName("Riwayat BMHP") || ss.insertSheet("Riwayat BMHP");
+      if (bSheet.getLastRow() === 0) {
+        bSheet.appendRow(["ID Log", "Tanggal", "Nama Bahan / Kemasan", "Jenis", "Alasan", "Perubahan", "Satuan", "Stok Akhir", "Petugas", "Catatan"]);
+      }
+      var bLast = bSheet.getLastRow();
+      if (d.movementId && bLast > 1) {
+        var bIds = bSheet.getRange(2, 1, bLast - 1, 1).getValues();
+        for (var j = bIds.length - 1; j >= 0; j--) {
+          if (String(bIds[j][0]) === String(d.movementId)) {
+            return ContentService.createTextOutput(JSON.stringify({ ok: true, updated: true, sheet: "Riwayat BMHP" }))
+              .setMimeType(ContentService.MimeType.JSON);
+          }
+        }
+      }
+      var stockAfterVal = (d.stockAfter === undefined || d.stockAfter === null) ? "" : d.stockAfter;
+      bSheet.appendRow([d.movementId || "", d.date || "", d.bmhpName || "", d.bmhpType || "", d.reason || "", d.delta, d.unit || "", stockAfterVal, d.staffName || "", d.note || ""]);
+      return ContentService.createTextOutput(JSON.stringify({ ok: true, sheet: "Riwayat BMHP" }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+
+    var sheet = ss.getSheetByName("Transaksi") || ss.insertSheet("Transaksi");
+    if (sheet.getLastRow() === 0) {
+      sheet.appendRow(["No. Order", "Tanggal", "Sumber", "Pelanggan", "Rincian Item", "Metode", "Total (Rp)", "Estimasi Laba (Rp)", "Status", "Petugas / Kasir"]);
+    }
+    var lastRow = sheet.getLastRow();
+    if (d.orderNumber && lastRow > 1) {
+      var ids = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+      for (var i = ids.length - 1; i >= 0; i--) {
+        if (String(ids[i][0]) === String(d.orderNumber)) {
+          var rowIdx = i + 2;
+          sheet.getRange(rowIdx, 8).setValue(d.estimatedProfit);
+          sheet.getRange(rowIdx, 9).setValue(d.status);
+          if (d.staffName) {
+            sheet.getRange(rowIdx, 10).setValue(d.staffName);
+          }
+          return ContentService.createTextOutput(JSON.stringify({ ok: true, updated: true, sheet: "Transaksi" }))
             .setMimeType(ContentService.MimeType.JSON);
         }
       }
     }
-    bSheet.appendRow([d.movementId || "", d.date || "", d.bmhpName || "", d.bmhpType || "", d.reason || "", d.delta, d.unit || "", d.stockAfter, d.staffName || "", d.note || ""]);
-    return ContentService.createTextOutput(JSON.stringify({ ok: true }))
+    sheet.appendRow([d.orderNumber, d.date, d.source, d.customerName, d.itemsSummary, d.paymentMethod, d.total, d.estimatedProfit, d.status, d.staffName || ""]);
+    return ContentService.createTextOutput(JSON.stringify({ ok: true, sheet: "Transaksi" }))
+      .setMimeType(ContentService.MimeType.JSON);
+  } catch (err) {
+    return ContentService.createTextOutput(JSON.stringify({ ok: false, error: String(err) }))
       .setMimeType(ContentService.MimeType.JSON);
   }
-
-  var sheet = ss.getSheetByName("Transaksi") || ss.insertSheet("Transaksi");
-  if (sheet.getLastRow() === 0) {
-    sheet.appendRow(["No. Order", "Tanggal", "Sumber", "Pelanggan", "Rincian Item", "Metode", "Total (Rp)", "Estimasi Laba (Rp)", "Status", "Petugas / Kasir"]);
-  }
-  var lastRow = sheet.getLastRow();
-  if (d.orderNumber && lastRow > 1) {
-    var ids = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
-    for (var i = ids.length - 1; i >= 0; i--) {
-      if (String(ids[i][0]) === String(d.orderNumber)) {
-        var rowIdx = i + 2;
-        sheet.getRange(rowIdx, 8).setValue(d.estimatedProfit);
-        sheet.getRange(rowIdx, 9).setValue(d.status);
-        if (d.staffName) {
-          sheet.getRange(rowIdx, 10).setValue(d.staffName);
-        }
-        return ContentService.createTextOutput(JSON.stringify({ ok: true, updated: true }))
-          .setMimeType(ContentService.MimeType.JSON);
-      }
-    }
-  }
-  sheet.appendRow([d.orderNumber, d.date, d.source, d.customerName, d.itemsSummary, d.paymentMethod, d.total, d.estimatedProfit, d.status, d.staffName || ""]);
-  return ContentService.createTextOutput(JSON.stringify({ ok: true }))
-    .setMimeType(ContentService.MimeType.JSON);
 }`;
 
 function compressQrisImage(file: File): Promise<string> {
@@ -504,7 +529,32 @@ export function SettingsView({
     setNewZoneFee(10000);
   };
 
-  const handleTestSheets = async () => {
+  const postSheetsTest = async (url: string, body: Record<string, unknown>) => {
+    const send = async (forceRefresh: boolean) => {
+      const token = auth.currentUser ? await auth.currentUser.getIdToken(forceRefresh) : '';
+      return fetch('/api/sheets/sync', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ webhookUrl: url, ...body }),
+      });
+    };
+    let res = await send(false);
+    if ((res.status === 401 || res.status === 403) && auth.currentUser) {
+      res = await send(true);
+    }
+    const json = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      sheet?: string;
+      updated?: boolean;
+      error?: string;
+    };
+    return { res, json };
+  };
+
+  const handleTestSheets = async (mode: 'both' | 'transaksi' | 'bmhp' = 'both') => {
     const url = sheetsWebhookUrl.trim();
     if (!url) {
       setSheetsTestMsg({ type: 'error', text: 'Masukkan URL Web App Google Apps Script terlebih dahulu.' });
@@ -512,16 +562,10 @@ export function SettingsView({
     }
     setTestingSheets(true);
     setSheetsTestMsg(null);
+    const results: string[] = [];
     try {
-      const token = auth.currentUser ? await auth.currentUser.getIdToken() : '';
-      const res = await fetch('/api/sheets/sync', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({
-          webhookUrl: url,
+      if (mode === 'both' || mode === 'transaksi') {
+        const { res, json } = await postSheetsTest(url, {
           target: 'transaksi',
           row: {
             orderNumber: 'TEST-BUYANOOR-01',
@@ -535,15 +579,43 @@ export function SettingsView({
             status: 'TES',
             staffName: ownerName.trim() || 'Pemilik Toko',
           },
-        }),
-      });
-      const json = (await res.json()) as { ok?: boolean; error?: string };
-      if (!res.ok || !json.ok) {
-        throw new Error(json.error || 'Gagal mengirim data tes.');
+        });
+        if (!res.ok || !json.ok) {
+          throw new Error(json.error || `Gagal mengirim tes Transaksi (HTTP ${res.status}).`);
+        }
+        results.push('Tab "Transaksi" berhasil terhubung.');
       }
+
+      if (mode === 'both' || mode === 'bmhp') {
+        const { res, json } = await postSheetsTest(url, {
+          target: 'bmhp',
+          bmhpRow: {
+            movementId: 'TEST-BMHP-BUYANOOR-01',
+            date: new Date().toLocaleString('id-ID'),
+            bmhpName: 'Tes Koneksi BMHP',
+            bmhpType: 'Bahan Baku',
+            reason: 'Uji Coba',
+            delta: 0,
+            unit: 'gr',
+            stockAfter: 1000,
+            note: 'Baris uji coba koneksi tab Riwayat BMHP',
+            staffName: ownerName.trim() || 'Pemilik Toko',
+          },
+        });
+        if (!res.ok || !json.ok) {
+          throw new Error(json.error || `Gagal mengirim tes Riwayat BMHP (HTTP ${res.status}).`);
+        }
+        if (json.sheet !== 'Riwayat BMHP') {
+          throw new Error(
+            'Koneksi tercapai, tetapi URL Web App masih menjalankan Apps Script versi lama sehingga tab "Riwayat BMHP" belum dikenali. Salin ulang kode terbaru ke Kode.gs, lalu pilih Deploy → Kelola deployment → Edit → Versi Baru → Terapkan.'
+          );
+        }
+        results.push('Tab "Riwayat BMHP" berhasil dibuat & terhubung.');
+      }
+
       setSheetsTestMsg({
         type: 'ok',
-        text: 'Berhasil! Silakan periksa sheet "Transaksi" di Google Sheets Anda — 1 baris uji coba sudah masuk.',
+        text: `Berhasil! ${results.join(' ')} Silakan periksa Google Sheets Anda.`,
       });
       showToast('Koneksi Google Sheets berhasil!');
     } catch (err: unknown) {
@@ -1291,23 +1363,41 @@ export function SettingsView({
             </div>
           </div>
 
-          <div className="flex flex-col sm:flex-row gap-2">
+          <div className="space-y-2">
             <input
               type="url"
               value={sheetsWebhookUrl}
               onChange={(e) => setSheetsWebhookUrl(e.target.value)}
               placeholder="https://script.google.com/macros/s/AKfycb.../exec"
-              className="flex-1 rounded-xl border border-[#E2D6C5] bg-white px-3.5 py-2.5 text-xs font-mono outline-none focus:border-[#C26D1F]"
+              className="w-full rounded-xl border border-[#E2D6C5] bg-white px-3.5 py-2.5 text-xs font-mono outline-none focus:border-[#C26D1F]"
             />
-            <button
-              type="button"
-              disabled={testingSheets}
-              onClick={handleTestSheets}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-[#EAE0D2] bg-white hover:bg-[#F7F1E7] disabled:opacity-60 text-xs font-semibold text-[#231A16] cursor-pointer whitespace-nowrap"
-            >
-              {testingSheets ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
-              Kirim Data Tes
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={testingSheets}
+                onClick={() => void handleTestSheets('both')}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-xs font-semibold text-white cursor-pointer whitespace-nowrap"
+              >
+                {testingSheets ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                Tes Transaksi &amp; BMHP
+              </button>
+              <button
+                type="button"
+                disabled={testingSheets}
+                onClick={() => void handleTestSheets('transaksi')}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#EAE0D2] bg-white hover:bg-[#F7F1E7] disabled:opacity-60 text-xs font-semibold text-[#231A16] cursor-pointer whitespace-nowrap"
+              >
+                Tes Transaksi
+              </button>
+              <button
+                type="button"
+                disabled={testingSheets}
+                onClick={() => void handleTestSheets('bmhp')}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#EAE0D2] bg-white hover:bg-[#F7F1E7] disabled:opacity-60 text-xs font-semibold text-[#231A16] cursor-pointer whitespace-nowrap"
+              >
+                Tes Riwayat BMHP
+              </button>
+            </div>
           </div>
 
           <label className="inline-flex items-center gap-2.5 text-sm text-[#231A16] cursor-pointer">
@@ -1317,7 +1407,7 @@ export function SettingsView({
               onChange={(e) => setSheetsAutoSync(e.target.checked)}
               className="accent-[#C26D1F] w-4 h-4"
             />
-            Aktifkan pengiriman otomatis setiap transaksi lunas
+            Aktifkan pengiriman otomatis transaksi &amp; riwayat BMHP ke Google Sheets
           </label>
 
           {sheetsTestMsg && (
@@ -1480,10 +1570,11 @@ export function SettingsView({
               </div>
 
               <ol start={4} className="list-decimal pl-5 space-y-1">
-                <li>Klik <strong>Save → Deploy → New deployment → Web app</strong> (atau jika memperbarui skrip lama: pilih <strong>Deploy → Manage deployments → Edit → Version: New version → Deploy</strong>).</li>
+                <li><strong>Penting:</strong> Jangan klik <em>Jalankan</em> pada fungsi <code>doPost</code> (karena hanya berjalan otomatis saat dipanggil aplikasi). Jika ingin membuat header tab secara manual dari editor, pilih fungsi <strong><code>setupSheetsManual</code></strong> lalu klik <strong>Jalankan</strong>.</li>
+                <li>Klik <strong>Save → Deploy → New deployment → Web app</strong> (jika memperbarui skrip lama: pilih <strong>Deploy → Kelola deployment / Manage deployments → Edit → Versi: Versi Baru / New version → Terapkan / Deploy</strong>).</li>
                 <li>Pilih <em>Execute as:</em> <strong>Me</strong> dan <em>Who has access:</em> <strong>Anyone</strong>.</li>
                 <li>Skrip otomatis membuat dua tab sheet terpisah: <strong>Transaksi</strong> (dengan kolom <em>Petugas / Kasir</em>) dan <strong>Riwayat BMHP</strong>.</li>
-                <li>Salin URL <code>/exec</code> ke kolom di atas, uji dengan <strong>Kirim Data Tes</strong>, aktifkan centang auto-kirim, lalu simpan.</li>
+                <li>Salin URL <code>/exec</code> ke kolom di atas, klik <strong>Tes Transaksi &amp; BMHP</strong>, aktifkan centang auto-kirim, lalu simpan.</li>
               </ol>
             </div>
           </div>

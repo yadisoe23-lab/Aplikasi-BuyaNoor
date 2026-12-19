@@ -1569,12 +1569,11 @@ export default function App() {
         return { ok: false, updated: false };
       }
 
-      try {
-        const token = auth.currentUser ? await auth.currentUser.getIdToken() : '';
-        const itemsSummary = txPayload.items
-          .map((i) => `${i.name} (${i.qty}x)`)
-          .join(', ');
-        const res = await fetch('/api/sheets/sync', {
+      const postSheets = async (forceRefreshToken: boolean) => {
+        const token = auth.currentUser
+          ? await auth.currentUser.getIdToken(forceRefreshToken)
+          : '';
+        return fetch('/api/sheets/sync', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -1604,19 +1603,33 @@ export default function App() {
             },
           }),
         });
-        if (!res.ok) {
+      };
+
+      const itemsSummary = txPayload.items
+        .map((i) => `${i.name} (${i.qty}x)`)
+        .join(', ');
+
+      try {
+        let res = await postSheets(false);
+        if ((res.status === 401 || res.status === 403) && auth.currentUser) {
+          res = await postSheets(true);
+        }
+        const json = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          updated?: boolean;
+          sheet?: string;
+          error?: string;
+        };
+        if (!res.ok || json.ok === false) {
           if (!txPayload.silent) {
             showToast(
-              'Transaksi tersimpan di cloud, namun gagal mengirim ke Google Sheets.',
+              json.error ||
+                'Transaksi tersimpan di cloud, namun gagal mengirim ke Google Sheets.',
               'info'
             );
           }
           return { ok: false, updated: false };
         }
-        const json = (await res.json().catch(() => ({}))) as {
-          ok?: boolean;
-          updated?: boolean;
-        };
         const isUpdated = Boolean(json?.updated);
         if (isUpdated && !txPayload.silent) {
           setSheetDuplicateNotice({
@@ -1660,8 +1673,14 @@ export default function App() {
       date?: string;
       force?: boolean;
       silent?: boolean;
-    }): Promise<{ ok: boolean; updated: boolean }> => {
-      if (!isAdminKasir) return { ok: false, updated: false };
+    }): Promise<{ ok: boolean; updated: boolean; error?: string; sheet?: string }> => {
+      if (!isAdminKasir) {
+        return {
+          ok: false,
+          updated: false,
+          error: 'Hanya Admin atau Admin Kasir yang dapat mengirim Riwayat BMHP.',
+        };
+      }
       let webhookUrl = (
         staffSheetsConfig.sheetsWebhookUrl ||
         privateSettings.sheetsWebhookUrl ||
@@ -1693,22 +1712,23 @@ export default function App() {
       }
 
       if (!webhookUrl) {
+        const msg =
+          'URL Google Sheets belum diisi. Simpan URL Web App di menu Pengaturan terlebih dahulu.';
         if (bmhpPayload.force && !bmhpPayload.silent) {
-          showToast(
-            'URL Google Sheets belum diisi. Simpan URL Web App di menu Pengaturan terlebih dahulu.',
-            'info'
-          );
+          showToast(msg, 'info');
         }
-        return { ok: false, updated: false };
+        return { ok: false, updated: false, error: msg };
       }
 
       if (!bmhpPayload.force && !autoSync) {
         return { ok: false, updated: false };
       }
 
-      try {
-        const token = auth.currentUser ? await auth.currentUser.getIdToken() : '';
-        const res = await fetch('/api/sheets/sync', {
+      const postBmhp = async (forceRefreshToken: boolean) => {
+        const token = auth.currentUser
+          ? await auth.currentUser.getIdToken(forceRefreshToken)
+          : '';
+        return fetch('/api/sheets/sync', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -1736,16 +1756,43 @@ export default function App() {
             },
           }),
         });
-        if (!res.ok) {
-          if (!bmhpPayload.silent) {
-            showToast('Gagal mengirim riwayat BMHP ke Google Sheets.', 'info');
-          }
-          return { ok: false, updated: false };
+      };
+
+      try {
+        let res = await postBmhp(false);
+        if ((res.status === 401 || res.status === 403) && auth.currentUser) {
+          res = await postBmhp(true);
         }
         const json = (await res.json().catch(() => ({}))) as {
           ok?: boolean;
           updated?: boolean;
+          sheet?: string;
+          error?: string;
         };
+        if (!res.ok || json.ok === false) {
+          const errMsg =
+            json.error || `Gagal mengirim riwayat BMHP ke Google Sheets (HTTP ${res.status}).`;
+          if (!bmhpPayload.silent) {
+            showToast(errMsg, 'error');
+          }
+          return { ok: false, updated: false, error: errMsg };
+        }
+        if (json.sheet && json.sheet !== 'Riwayat BMHP') {
+          const mismatchMsg =
+            'Deployment Google Apps Script masih versi lama (tab "Riwayat BMHP" belum dikenali). Perbarui Kode.gs lalu pilih Deploy → Kelola deployment → Edit → Versi Baru → Terapkan.';
+          if (!bmhpPayload.silent) {
+            showToast(mismatchMsg, 'error');
+          }
+          return { ok: false, updated: false, error: mismatchMsg, sheet: json.sheet };
+        }
+        if (!json.sheet) {
+          const legacyMsg =
+            'Deployment Google Apps Script belum diperbarui ke versi terbaru yang mendukung tab "Riwayat BMHP". Salin ulang kode di menu Pengaturan lalu Deploy → Kelola deployment → Edit → Versi Baru → Terapkan.';
+          if (!bmhpPayload.silent) {
+            showToast(legacyMsg, 'error');
+          }
+          return { ok: false, updated: false, error: legacyMsg };
+        }
         const isUpdated = Boolean(json?.updated);
         if (isUpdated && !bmhpPayload.silent) {
           setSheetDuplicateNotice({
@@ -1753,12 +1800,16 @@ export default function App() {
             source: 'Riwayat BMHP',
           });
         }
-        return { ok: true, updated: isUpdated };
-      } catch {
+        return { ok: true, updated: isUpdated, sheet: json.sheet };
+      } catch (err: unknown) {
+        const errMsg =
+          err instanceof Error
+            ? `Sinkronisasi Riwayat BMHP gagal: ${err.message}`
+            : 'Sinkronisasi Riwayat BMHP ke Google Sheets sedang terganggu.';
         if (!bmhpPayload.silent) {
-          showToast('Sinkronisasi Riwayat BMHP ke Google Sheets sedang terganggu.', 'info');
+          showToast(errMsg, 'error');
         }
-        return { ok: false, updated: false };
+        return { ok: false, updated: false, error: errMsg };
       }
     },
     [
@@ -1776,7 +1827,7 @@ export default function App() {
   const handleManualSyncBmhpToSheets = async (
     m: BmhpMovement,
     options?: { silent?: boolean }
-  ): Promise<{ ok: boolean; updated: boolean }> => {
+  ): Promise<{ ok: boolean; updated: boolean; error?: string; sheet?: string }> => {
     const matchedItem = bmhpItems.find((b) => b.id === m.bmhpId);
     const res = await syncBmhpMovementToSheets({
       movementId: m.id,

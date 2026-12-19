@@ -408,15 +408,15 @@ const serverHppCache = new Map<string, number>();
 async function verifyFirebaseCallerRole(
   authHeader: string | undefined,
   minRole: 'staff' | 'admin_kasir'
-): Promise<boolean> {
-  if (!fbAppletConfig) return false;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return false;
+): Promise<{ ok: boolean; status?: number }> {
+  if (!fbAppletConfig) return { ok: false, status: 500 };
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return { ok: false, status: 401 };
   const token = authHeader.slice(7).trim();
-  if (!token) return false;
+  if (!token) return { ok: false, status: 401 };
 
   const targetPath =
     minRole === 'admin_kasir'
-      ? `documents/productCosts?pageSize=1`
+      ? `documents/bmhpItems/role_check_probe`
       : `documents/staffIntegrations/sheets`;
 
   try {
@@ -428,17 +428,30 @@ async function verifyFirebaseCallerRole(
       headers: { Authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(8000),
     });
-    // 200 (authorized & found/listed) or 404 (authorized by rules, doc not created yet)
-    return resp.ok || resp.status === 404;
-  } catch {
-    return false;
+    // 200 (authorized & found) or 404 (authorized by rules, probe doc not created)
+    if (resp.ok || resp.status === 404) {
+      return { ok: true, status: resp.status };
+    }
+    const errSnippet = await resp.text().catch(() => '');
+    console.warn('[Role Check Denied]', {
+      minRole,
+      status: resp.status,
+      snippet: errSnippet.slice(0, 200),
+    });
+    return { ok: false, status: resp.status };
+  } catch (err) {
+    console.warn('[Role Check Error]', {
+      minRole,
+      message: err instanceof Error ? err.message : String(err),
+    });
+    return { ok: false, status: 502 };
   }
 }
 
 app.post('/api/internal/cost-cache', async (req, res) => {
-  const authorized = await verifyFirebaseCallerRole(req.headers.authorization, 'admin_kasir');
-  if (!authorized) {
-    return res.status(403).json({ error: 'Akses ditolak. Hanya Admin atau Admin Kasir yang dapat memperbarui cache HPP.' });
+  const authCheck = await verifyFirebaseCallerRole(req.headers.authorization, 'admin_kasir');
+  if (!authCheck.ok) {
+    return res.status(authCheck.status === 401 ? 401 : 403).json({ error: 'Akses ditolak. Hanya Admin atau Admin Kasir yang dapat memperbarui cache HPP.' });
   }
 
   const rawCosts = (req.body as { costs?: Record<string, unknown> } | undefined)?.costs;
@@ -480,15 +493,21 @@ app.post('/api/sheets/sync', async (req, res) => {
   try {
     const body = (req.body ?? {}) as SheetsSyncBody;
     const isBmhpTarget = body.target === 'bmhp';
-    const authorized = await verifyFirebaseCallerRole(
+    const authCheck = await verifyFirebaseCallerRole(
       req.headers.authorization,
       isBmhpTarget ? 'admin_kasir' : 'staff'
     );
-    if (!authorized) {
-      return res.status(403).json({
-        error: isBmhpTarget
-          ? 'Hanya Admin atau Admin Kasir yang dapat mengirim riwayat BMHP ke Google Sheets.'
-          : 'Sesi staf tidak valid untuk sinkronisasi Google Sheets.',
+    if (!authCheck.ok) {
+      const statusCode = authCheck.status === 401 ? 401 : authCheck.status === 502 ? 502 : 403;
+      return res.status(statusCode).json({
+        error:
+          statusCode === 401
+            ? 'Sesi login tidak ditemukan atau sudah habis. Silakan keluar lalu login kembali.'
+            : statusCode === 502
+              ? 'Verifikasi akses ke database gagal sementara. Silakan coba beberapa saat lagi.'
+              : isBmhpTarget
+                ? 'Akses ditolak untuk mengirim Riwayat BMHP (kode 403). Pastikan akun Anda aktif sebagai Admin atau Admin Kasir, lalu coba login ulang.'
+                : 'Sesi staf tidak valid untuk sinkronisasi Google Sheets (kode 403).',
       });
     }
 
@@ -574,18 +593,30 @@ app.post('/api/sheets/sync', async (req, res) => {
         error: 'Akses Web App masih terkunci. Di Google Apps Script, deploy ulang dengan "Who has access: Anyone".',
       });
     }
+    if (contentType.includes('text/html') && !text.trim().startsWith('{')) {
+      return res.status(502).json({
+        error: 'Google Apps Script mengembalikan halaman error HTML (bukan JSON). Periksa kode Kode.gs dan pastikan sudah Deploy versi baru.',
+      });
+    }
 
-    let upstreamJson: { ok?: boolean; updated?: boolean } | null = null;
+    let upstreamJson: { ok?: boolean; updated?: boolean; sheet?: string; error?: string } | null = null;
     try {
-      upstreamJson = JSON.parse(text) as { ok?: boolean; updated?: boolean };
+      upstreamJson = JSON.parse(text) as { ok?: boolean; updated?: boolean; sheet?: string; error?: string };
     } catch {
       upstreamJson = null;
+    }
+
+    if (upstreamJson && upstreamJson.ok === false) {
+      return res.status(502).json({
+        error: upstreamJson.error || 'Google Apps Script menolak permintaan pengiriman data.',
+      });
     }
 
     return res.json({
       ok: true,
       profitComputedOnServer,
       updated: Boolean(upstreamJson?.updated),
+      sheet: typeof upstreamJson?.sheet === 'string' ? upstreamJson.sheet : undefined,
     });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Gagal terhubung ke Google Sheets.';

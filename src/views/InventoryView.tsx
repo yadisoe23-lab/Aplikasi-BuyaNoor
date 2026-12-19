@@ -257,7 +257,7 @@ interface InventoryViewProps {
   onSyncBmhpToSheets?: (
     movement: BmhpMovement,
     options?: { silent?: boolean }
-  ) => Promise<{ ok: boolean; updated: boolean }>;
+  ) => Promise<{ ok: boolean; updated: boolean; error?: string; sheet?: string }>;
 }
 
 export function InventoryView({
@@ -1111,21 +1111,27 @@ export function InventoryView({
               setBulkSyncingBmhp(true);
               let okCount = 0;
               let dupCount = 0;
+              let failCount = 0;
+              let lastError = '';
               try {
                 for (const mov of displayedMovements) {
                   const res = await onSyncBmhpToSheets(mov, { silent: true });
                   if (res.ok) {
                     if (res.updated) dupCount += 1;
                     else okCount += 1;
+                  } else {
+                    failCount += 1;
+                    if (res.error) lastError = res.error;
                   }
                 }
                 if (okCount > 0 || dupCount > 0) {
                   showToast(
-                    `${okCount} log BMHP baru terkirim ke sheet Riwayat BMHP${dupCount > 0 ? ` (${dupCount} sudah tersedia)` : ''}.`
+                    `${okCount} log BMHP baru terkirim ke sheet Riwayat BMHP${dupCount > 0 ? ` (${dupCount} sudah tersedia)` : ''}${failCount > 0 ? ` · ${failCount} gagal` : ''}.`
                   );
                 } else {
                   showToast(
-                    'Gagal mengirim ke Google Sheets. Periksa URL Web App di menu Pengaturan.',
+                    lastError ||
+                      'Gagal mengirim ke Google Sheets. Periksa URL Web App di menu Pengaturan.',
                     'error'
                   );
                 }
