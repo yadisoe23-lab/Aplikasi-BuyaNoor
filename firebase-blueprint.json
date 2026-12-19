@@ -132,6 +132,7 @@
         "items": { "type": "array" },
         "total": { "type": "number" },
         "estimatedProfit": { "type": "number" },
+        "profitPending": { "type": "boolean" },
         "paymentMethod": { "type": "string", "enum": ["qris", "tunai", "transfer", "cash_pickup", "cod"] },
         "createdAt": { "type": "string", "format": "date-time" }
       },

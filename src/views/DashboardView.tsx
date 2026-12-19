@@ -21,6 +21,10 @@ import {
   ShoppingBag,
   Boxes,
   Wallet,
+  Search,
+  Printer,
+  FileSpreadsheet,
+  Loader2,
 } from 'lucide-react';
 import type {
   AdminTab,
@@ -28,6 +32,7 @@ import type {
   OnlineOrder,
   ProductCost,
   PublicProduct,
+  ReceiptData,
   StockSubTab,
   TransactionRecord,
 } from '../types';
@@ -43,6 +48,10 @@ interface DashboardViewProps {
   bmhpItems: BmhpItem[];
   orders: OnlineOrder[];
   transactions: TransactionRecord[];
+  txLimit?: number;
+  onLoadMoreTransactions?: () => void;
+  onSyncTxToSheets?: (tx: TransactionRecord) => Promise<void>;
+  onOpenReceipt?: (receipt: ReceiptData) => void;
   onNavigateTab: (tab: AdminTab, subTab?: StockSubTab) => void;
   onOpenStorefront: () => void;
   onSeedDemo: () => Promise<void>;
@@ -86,6 +95,10 @@ export function DashboardView({
   bmhpItems,
   orders,
   transactions,
+  txLimit = 100,
+  onLoadMoreTransactions,
+  onSyncTxToSheets,
+  onOpenReceipt,
   onNavigateTab,
   onOpenStorefront,
   onSeedDemo,
@@ -101,6 +114,9 @@ export function DashboardView({
   const [selectedSemester, setSelectedSemester] = useState<1 | 2>(currentSemester);
   const [startYear, setStartYear] = useState<number>(currentYear - 1);
   const [endYear, setEndYear] = useState<number>(currentYear);
+  const [txSearch, setTxSearch] = useState('');
+  const [txSourceFilter, setTxSourceFilter] = useState<'all' | 'pos' | 'online'>('all');
+  const [syncingTxId, setSyncingTxId] = useState<string | null>(null);
 
   const availableYears = useMemo(() => {
     const set = new Set<number>([currentYear, currentYear - 1, currentYear - 2]);
@@ -790,6 +806,206 @@ export function DashboardView({
           </div>
         </div>
       </div>
+
+      {/* Riwayat Transaksi Lengkap (Cloud POS & Online) */}
+      {(() => {
+        const cleanQuery = txSearch.trim().toLowerCase();
+        const historyList = filteredTx.filter((tx) => {
+          if (txSourceFilter !== 'all' && tx.source !== txSourceFilter) return false;
+          if (!cleanQuery) return true;
+          const itemsStr = (tx.items || []).map((it) => it.name).join(' ').toLowerCase();
+          return (
+            tx.orderNumber.toLowerCase().includes(cleanQuery) ||
+            tx.customerName.toLowerCase().includes(cleanQuery) ||
+            itemsStr.includes(cleanQuery)
+          );
+        });
+
+        return (
+          <div className="bg-white border border-[#EAE0D2] rounded-2xl p-5 space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div>
+                <h3 className="font-semibold text-base text-[#231A16]">
+                  Riwayat Transaksi Lengkap ({periodRangeLabel})
+                </h3>
+                <p className="text-xs text-[#6B5B53]">
+                  Log seluruh penjualan lunas POS Kasir &amp; Online tersimpan di Cloud ({historyList.length} ditampilkan).
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1 bg-[#FDFBF7] border border-[#EAE0D2] rounded-xl p-1">
+                  {[
+                    { id: 'all', label: 'Semua' },
+                    { id: 'pos', label: 'Kasir POS' },
+                    { id: 'online', label: 'Online' },
+                  ].map((src) => (
+                    <button
+                      key={src.id}
+                      type="button"
+                      onClick={() => setTxSourceFilter(src.id as 'all' | 'pos' | 'online')}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                        txSourceFilter === src.id
+                          ? 'bg-[#231A16] text-white'
+                          : 'text-[#6B5B53] hover:text-[#231A16]'
+                      }`}
+                    >
+                      {src.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="relative w-full sm:w-56">
+                  <Search className="w-3.5 h-3.5 text-[#8E7D74] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={txSearch}
+                    onChange={(e) => setTxSearch(e.target.value)}
+                    placeholder="Cari no. order / pelanggan..."
+                    className="w-full rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] pl-8 pr-3 py-1.5 text-xs outline-none focus:border-[#C26D1F]"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left min-w-[740px]">
+                <thead className="text-[#6B5B53] border-b border-[#EAE0D2]">
+                  <tr>
+                    <th className="pb-2.5 font-medium">No. Order &amp; Waktu</th>
+                    <th className="pb-2.5 font-medium">Sumber</th>
+                    <th className="pb-2.5 font-medium">Pelanggan &amp; Menu</th>
+                    <th className="pb-2.5 font-medium">Metode</th>
+                    <th className="pb-2.5 font-medium text-right">Total</th>
+                    <th className="pb-2.5 font-medium text-right">Est. Laba</th>
+                    <th className="pb-2.5 font-medium text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#F3ECE1]">
+                  {historyList.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-8 text-center text-[#6B5B53]">
+                        Tidak ada riwayat transaksi yang cocok pada periode ini.
+                      </td>
+                    </tr>
+                  ) : (
+                    historyList.map((tx) => {
+                      const profitVal = getTxProfit(tx);
+                      const matchedOrder =
+                        tx.source === 'online'
+                          ? orders.find((o) => o.orderNumber === tx.orderNumber)
+                          : undefined;
+                      const itemsSummary = (tx.items || [])
+                        .map((it) => `${it.name} (${it.qty}x)`)
+                        .join(', ');
+                      return (
+                        <tr key={tx.id} className="hover:bg-[#FDFBF7] transition-colors">
+                          <td className="py-3 pr-3 align-top">
+                            <p className="font-mono font-bold text-[#231A16]">#{tx.orderNumber}</p>
+                            <p className="text-[11px] text-[#6B5B53] tabular-nums">
+                              {formatDateTime(tx.createdAt)}
+                            </p>
+                          </td>
+                          <td className="py-3 pr-3 align-top whitespace-nowrap">
+                            <span
+                              className={`font-semibold ${
+                                tx.source === 'online' ? 'text-sky-800' : 'text-[#9C5312]'
+                              }`}
+                            >
+                              {tx.source === 'online' ? 'Online' : 'Kasir POS'}
+                            </span>
+                          </td>
+                          <td className="py-3 pr-3 align-top max-w-[240px]">
+                            <p className="font-semibold text-[#231A16] truncate">{tx.customerName}</p>
+                            <p className="text-[11px] text-[#6B5B53] line-clamp-2">{itemsSummary}</p>
+                          </td>
+                          <td className="py-3 pr-3 align-top uppercase font-medium text-[#4A3D36]">
+                            {tx.paymentMethod.replace('_', ' ')}
+                          </td>
+                          <td className="py-3 pr-3 align-top text-right tabular-nums font-bold text-[#231A16] whitespace-nowrap">
+                            {formatRp(tx.total)}
+                          </td>
+                          <td className="py-3 pr-3 align-top text-right tabular-nums font-semibold text-emerald-800 whitespace-nowrap">
+                            {formatRp(profitVal)}
+                            {tx.profitPending && (
+                              <span className="block text-[10px] font-normal text-amber-700">
+                                Sinkronisasi...
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 align-top text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5">
+                              {onOpenReceipt && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onOpenReceipt({
+                                      orderNumber: tx.orderNumber,
+                                      date: formatDateTime(tx.createdAt),
+                                      customerName: tx.customerName,
+                                      customerPhone: matchedOrder?.customerPhone,
+                                      items: tx.items || [],
+                                      subtotal: matchedOrder?.subtotal,
+                                      shippingFee: matchedOrder?.shippingFee,
+                                      total: tx.total,
+                                      paymentMethod: tx.paymentMethod,
+                                      statusLabel: 'LUNAS',
+                                      source: tx.source,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#EAE0D2] bg-white hover:bg-[#F7F1E7] text-[11px] font-semibold text-[#231A16] cursor-pointer"
+                                >
+                                  <Printer className="w-3 h-3" />
+                                  Struk
+                                </button>
+                              )}
+                              {onSyncTxToSheets && (
+                                <button
+                                  type="button"
+                                  disabled={syncingTxId === tx.id}
+                                  onClick={async () => {
+                                    setSyncingTxId(tx.id);
+                                    try {
+                                      await onSyncTxToSheets(tx);
+                                    } finally {
+                                      setSyncingTxId(null);
+                                    }
+                                  }}
+                                  title="Kirim ulang transaksi ini ke Google Sheets"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#EAE0D2] bg-white hover:bg-emerald-50 text-[11px] font-semibold text-emerald-800 cursor-pointer disabled:opacity-60"
+                                >
+                                  {syncingTxId === tx.id ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    <FileSpreadsheet className="w-3 h-3" />
+                                  )}
+                                  Sheets
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {onLoadMoreTransactions && transactions.length >= txLimit && (
+              <div className="pt-2 flex justify-center">
+                <button
+                  type="button"
+                  onClick={onLoadMoreTransactions}
+                  className="px-4 py-2 rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] hover:bg-[#F7F1E7] text-xs font-semibold text-[#231A16] cursor-pointer"
+                >
+                  Muat Lebih Banyak (+100 Transaksi)
+                </button>
+              </div>
+            )}
+          </div>
+        );
+      })()}
     </div>
   );
 }

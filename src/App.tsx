@@ -49,6 +49,7 @@ import { DEFAULT_SHIPPING_ZONES, emailToKey } from './lib/shipping';
 import { BAKERY_ASSETS, getDefaultImageByCategory } from './data/assets';
 import {
   DEFAULT_CATEGORIES,
+  DEFAULT_STORE_ADDRESS,
   type AdminTab,
   type BmhpItem,
   type BmhpMovement,
@@ -101,7 +102,7 @@ const DEFAULT_PUBLIC_CONFIG: PublicStoreConfig = {
   bankName: '',
   bankAccountNumber: '',
   bankAccountHolder: '',
-  storeAddressLabel: '',
+  storeAddressLabel: DEFAULT_STORE_ADDRESS,
   shippingBaseFee: 8000,
   shippingBaseKm: 2,
   shippingPerKm: 3000,
@@ -177,6 +178,7 @@ export default function App() {
   const [bmhpMovements, setBmhpMovements] = useState<BmhpMovement[]>([]);
   const [orders, setOrders] = useState<OnlineOrder[]>([]);
   const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
+  const [txLimit, setTxLimit] = useState(100);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [hppDraft, setHppDraft] = useState<HppDraft | null>(null);
   const [privateSettings, setPrivateSettings] = useState<PrivateSettings>(DEFAULT_PRIVATE_SETTINGS);
@@ -188,6 +190,7 @@ export default function App() {
 
   const initialOrdersLoadedRef = useRef(false);
   const knownPendingIdsRef = useRef<Set<string>>(new Set());
+  const backfillingTxIdsRef = useRef<Set<string>>(new Set());
 
   const isAdmin = userRole === 'admin';
   const isAdminKasir = userRole === 'admin' || userRole === 'admin_kasir';
@@ -298,7 +301,7 @@ export default function App() {
             bankAccountHolder: d.bankAccountHolder || '',
             storeLat: typeof d.storeLat === 'number' ? d.storeLat : undefined,
             storeLng: typeof d.storeLng === 'number' ? d.storeLng : undefined,
-            storeAddressLabel: d.storeAddressLabel || '',
+            storeAddressLabel: d.storeAddressLabel || DEFAULT_STORE_ADDRESS,
             shippingBaseFee: d.shippingBaseFee ?? DEFAULT_PUBLIC_CONFIG.shippingBaseFee,
             shippingBaseKm: d.shippingBaseKm ?? DEFAULT_PUBLIC_CONFIG.shippingBaseKm,
             shippingPerKm: d.shippingPerKm ?? DEFAULT_PUBLIC_CONFIG.shippingPerKm,
@@ -509,21 +512,6 @@ export default function App() {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'transactions'), orderBy('createdAt', 'desc'), limit(100)),
-        (snap) => {
-          setTransactions(
-            snap.docs.map((d) => ({
-              id: d.id,
-              ...(d.data() as Omit<TransactionRecord, 'id'>),
-            }))
-          );
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'transactions')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
         doc(db, 'hppDrafts', 'active'),
         (snap) => {
           if (snap.exists()) {
@@ -540,6 +528,59 @@ export default function App() {
       unsubs.forEach((fn) => fn());
     };
   }, [authReady, isAdminKasir]);
+
+  // Transactions listener with dynamic Cloud pagination limit
+  useEffect(() => {
+    if (!authReady || !isAdminKasir) {
+      setTransactions([]);
+      return;
+    }
+
+    return onSnapshot(
+      query(collection(db, 'transactions'), orderBy('createdAt', 'desc'), limit(txLimit)),
+      (snap) => {
+        setTransactions(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<TransactionRecord, 'id'>),
+          }))
+        );
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'transactions')
+    );
+  }, [authReady, isAdminKasir, txLimit]);
+
+  // Sync Admin / Admin Kasir HPP map into server memory so Kasir sales compute real profit securely
+  useEffect(() => {
+    if (!authReady || !isAdminKasir || !user) return;
+    const costEntries = Object.entries(costs);
+    if (costEntries.length === 0) return;
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const token = await user.getIdToken();
+        if (cancelled || !token) return;
+        const payload = Object.fromEntries(
+          costEntries.map(([prodId, item]) => [prodId, item.hpp])
+        );
+        await fetch('/api/internal/cost-cache', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ costs: payload }),
+        });
+      } catch {
+        // Abaikan bila server sedang restart
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, isAdminKasir, user, costs]);
 
   // Admin-only listeners (privateSettings & teamMembers)
   useEffect(() => {
@@ -1244,8 +1285,8 @@ export default function App() {
           customerName: payload.customerName,
           items: payload.items,
           total: payload.total,
-          // Kasir tidak memiliki akses HPP -> simpan 0 agar DashboardView menghitung akurat dari productCosts
           estimatedProfit: isAdminKasir ? Math.round(estProfit) : 0,
+          profitPending: !isAdminKasir,
           paymentMethod: payload.paymentMethod,
           createdAt: serverTimestamp(),
         });
@@ -1269,6 +1310,7 @@ export default function App() {
         paymentMethod: payload.paymentMethod,
         total: payload.total,
         estimatedProfit: isAdminKasir ? Math.round(estProfit) : 0,
+        computeProfitOnServer: !isAdminKasir,
       });
 
       const receipt: ReceiptData = {
@@ -1290,49 +1332,171 @@ export default function App() {
     }
   };
 
-  const syncTransactionToSheets = async (txPayload: {
-    orderNumber: string;
-    source: 'POS' | 'Online';
-    customerName: string;
-    items: OrderItem[];
-    paymentMethod: PaymentMethod;
-    total: number;
-    estimatedProfit: number;
-  }) => {
-    const webhookUrl = (
-      staffSheetsConfig.sheetsWebhookUrl ||
-      privateSettings.sheetsWebhookUrl ||
-      ''
-    ).trim();
-    const autoSync = Boolean(staffSheetsConfig.sheetsAutoSync || privateSettings.sheetsAutoSync);
-    if (!autoSync || !webhookUrl) return;
-    try {
-      const itemsSummary = txPayload.items.map((i) => `${i.name} (${i.qty}x)`).join(', ');
-      const res = await fetch('/api/sheets/sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          webhookUrl,
-          row: {
-            orderNumber: txPayload.orderNumber,
-            date: new Date().toLocaleString('id-ID'),
-            source: txPayload.source,
-            customerName: txPayload.customerName,
-            itemsSummary,
-            paymentMethod: txPayload.paymentMethod.toUpperCase(),
-            total: txPayload.total,
-            estimatedProfit: txPayload.estimatedProfit,
-            status: 'LUNAS',
-          },
-        }),
-      });
-      if (!res.ok) {
-        showToast('Transaksi tersimpan di cloud, namun gagal mengirim ke Google Sheets.', 'info');
+  const syncTransactionToSheets = useCallback(
+    async (txPayload: {
+      orderNumber: string;
+      source: 'POS' | 'Online';
+      customerName: string;
+      items: OrderItem[];
+      paymentMethod: PaymentMethod;
+      total: number;
+      estimatedProfit: number;
+      date?: string;
+      mode?: 'append' | 'update_profit';
+      computeProfitOnServer?: boolean;
+      force?: boolean;
+      silent?: boolean;
+    }): Promise<boolean> => {
+      let webhookUrl = (
+        staffSheetsConfig.sheetsWebhookUrl ||
+        privateSettings.sheetsWebhookUrl ||
+        ''
+      ).trim();
+      let autoSync = Boolean(
+        staffSheetsConfig.sheetsAutoSync || privateSettings.sheetsAutoSync
+      );
+
+      if ((!webhookUrl || !autoSync) && isStaff) {
+        try {
+          const staffSnap = await getDoc(doc(db, 'staffIntegrations', 'sheets'));
+          if (staffSnap.exists()) {
+            const d = staffSnap.data() as Partial<StaffSheetsConfig>;
+            if (d.sheetsWebhookUrl) webhookUrl = d.sheetsWebhookUrl.trim();
+            if (typeof d.sheetsAutoSync === 'boolean') autoSync = d.sheetsAutoSync;
+          }
+          if (!webhookUrl && isAdmin) {
+            const privSnap = await getDoc(doc(db, 'privateSettings', 'default'));
+            if (privSnap.exists()) {
+              const p = privSnap.data() as Partial<PrivateSettings>;
+              if (p.sheetsWebhookUrl) webhookUrl = p.sheetsWebhookUrl.trim();
+              if (typeof p.sheetsAutoSync === 'boolean') autoSync = p.sheetsAutoSync;
+            }
+          }
+        } catch {
+          // Abaikan bila gagal fallback
+        }
       }
-    } catch {
-      showToast('Transaksi tersimpan di cloud, namun sinkronisasi Google Sheets sedang terganggu.', 'info');
-    }
-  };
+
+      if (!webhookUrl) {
+        if (txPayload.force && !txPayload.silent) {
+          showToast(
+            'URL Google Sheets belum diisi. Minta Pemilik menyimpannya di menu Pengaturan.',
+            'info'
+          );
+        }
+        return false;
+      }
+
+      if (!txPayload.force && !autoSync) {
+        return false;
+      }
+
+      try {
+        const token = auth.currentUser ? await auth.currentUser.getIdToken() : '';
+        const itemsSummary = txPayload.items
+          .map((i) => `${i.name} (${i.qty}x)`)
+          .join(', ');
+        const res = await fetch('/api/sheets/sync', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({
+            webhookUrl,
+            mode: txPayload.mode ?? 'append',
+            computeProfitOnServer: Boolean(txPayload.computeProfitOnServer),
+            items: txPayload.items.map((i) => ({
+              productId: i.productId,
+              price: i.price,
+              qty: i.qty,
+            })),
+            row: {
+              orderNumber: txPayload.orderNumber,
+              date: txPayload.date || new Date().toLocaleString('id-ID'),
+              source: txPayload.source,
+              customerName: txPayload.customerName,
+              itemsSummary,
+              paymentMethod: txPayload.paymentMethod.toUpperCase(),
+              total: txPayload.total,
+              estimatedProfit: txPayload.estimatedProfit,
+              status: 'LUNAS',
+            },
+          }),
+        });
+        if (!res.ok) {
+          if (!txPayload.silent) {
+            showToast(
+              'Transaksi tersimpan di cloud, namun gagal mengirim ke Google Sheets.',
+              'info'
+            );
+          }
+          return false;
+        }
+        return true;
+      } catch {
+        if (!txPayload.silent) {
+          showToast(
+            'Transaksi tersimpan di cloud, namun sinkronisasi Google Sheets sedang terganggu.',
+            'info'
+          );
+        }
+        return false;
+      }
+    },
+    [
+      isAdmin,
+      isStaff,
+      privateSettings.sheetsAutoSync,
+      privateSettings.sheetsWebhookUrl,
+      showToast,
+      staffSheetsConfig.sheetsAutoSync,
+      staffSheetsConfig.sheetsWebhookUrl,
+    ]
+  );
+
+  // Auto-backfill profitPending transactions whenever Admin / Admin Kasir opens the panel
+  useEffect(() => {
+    if (!authReady || !isAdminKasir) return;
+    if (Object.keys(costs).length === 0) return;
+
+    const pendingTxs = transactions.filter(
+      (t) => t.profitPending === true && !backfillingTxIdsRef.current.has(t.id)
+    );
+    if (pendingTxs.length === 0) return;
+
+    pendingTxs.forEach((t) => {
+      backfillingTxIdsRef.current.add(t.id);
+      const calcProfit = Math.round(
+        t.items.reduce((sum, it) => {
+          const hpp = costs[it.productId]?.hpp ?? Math.round(it.price * 0.6);
+          return sum + (it.price - hpp) * it.qty;
+        }, 0)
+      );
+
+      void updateDoc(doc(db, 'transactions', t.id), {
+        estimatedProfit: calcProfit,
+        profitPending: false,
+      })
+        .then(() =>
+          syncTransactionToSheets({
+            orderNumber: t.orderNumber,
+            source: t.source === 'online' ? 'Online' : 'POS',
+            customerName: t.customerName,
+            items: t.items,
+            paymentMethod: t.paymentMethod,
+            total: t.total,
+            estimatedProfit: calcProfit,
+            date: t.createdAt?.toDate ? t.createdAt.toDate().toLocaleString('id-ID') : undefined,
+            mode: 'update_profit',
+            silent: true,
+          })
+        )
+        .catch(() => {
+          backfillingTxIdsRef.current.delete(t.id);
+        });
+    });
+  }, [authReady, isAdminKasir, costs, transactions, syncTransactionToSheets]);
 
   // Handlers: Public Online Order Submission (Non-COD + Map Pin + Shipping Breakdown)
   const handleSubmitOnlineOrder = async (payload: {
@@ -1467,27 +1631,39 @@ export default function App() {
     }
   };
 
-  // Handlers: Staff Update Online Order Status
+  // Handlers: Staff Update Online Order Status (including stock restoration on cancel & safe tracking sync)
   const handleUpdateOrderStatus = async (order: OnlineOrder, nextStatus: OrderStatus) => {
     try {
-      const shouldDeduct =
-        !order.stockDeducted &&
-        (nextStatus === 'processing' || nextStatus === 'ready' || nextStatus === 'completed');
-      const shouldRecordTx = nextStatus === 'completed';
-
       const lowAlerts: Array<{ prod: PublicProduct; nextStock: number }> = [];
-
       let completedProfit = 0;
+      let txRecorded = false;
+      let stockRestored = false;
 
       await runTransaction(db, async (tx) => {
-        let estProfit = 0;
+        const orderRef = doc(db, 'orders', order.id);
+        const orderSnap = await tx.get(orderRef);
+        const liveOrderData = orderSnap.exists()
+          ? (orderSnap.data() as Partial<OnlineOrder>)
+          : undefined;
+        const currentStatus = (liveOrderData?.status ?? order.status) as OrderStatus;
+        const currentStockDeducted = Boolean(
+          liveOrderData?.stockDeducted ?? order.stockDeducted
+        );
+
+        const shouldDeduct =
+          !currentStockDeducted &&
+          (nextStatus === 'processing' || nextStatus === 'ready' || nextStatus === 'completed');
+        const shouldRestore = currentStockDeducted && nextStatus === 'cancelled';
+        const shouldRecordTx = nextStatus === 'completed' && currentStatus !== 'completed';
+
         const trackingRef = doc(db, 'publicOrderTracking', order.orderNumber);
         const trackingSnap = await tx.get(trackingRef);
-        const prodSnaps = shouldDeduct
-          ? await Promise.all(
-              order.items.map((it) => tx.get(doc(db, 'publicProducts', it.productId)))
-            )
-          : [];
+        const prodSnaps =
+          shouldDeduct || shouldRestore
+            ? await Promise.all(
+                order.items.map((it) => tx.get(doc(db, 'publicProducts', it.productId)))
+              )
+            : [];
 
         if (shouldDeduct) {
           prodSnaps.forEach((snap, idx) => {
@@ -1505,9 +1681,24 @@ export default function App() {
               lowAlerts.push({ prod: { id: it.productId, ...data }, nextStock });
             }
           });
+        } else if (shouldRestore) {
+          prodSnaps.forEach((snap, idx) => {
+            const it = order.items[idx];
+            if (!snap.exists()) return;
+            const data = snap.data() as Omit<PublicProduct, 'id'>;
+            const restoredStock = (data.stock || 0) + it.qty;
+            const restoredSold = Math.max(0, (data.sold || 0) - it.qty);
+            tx.update(doc(db, 'publicProducts', it.productId), {
+              stock: restoredStock,
+              sold: restoredSold,
+              updatedAt: serverTimestamp(),
+            });
+          });
+          stockRestored = true;
         }
 
         if (shouldRecordTx) {
+          let estProfit = 0;
           if (isAdminKasir) {
             order.items.forEach((it) => {
               const hpp = costs[it.productId]?.hpp ?? Math.round(it.price * 0.6);
@@ -1522,14 +1713,16 @@ export default function App() {
             items: order.items,
             total: order.total,
             estimatedProfit: completedProfit,
+            profitPending: !isAdminKasir,
             paymentMethod: order.paymentMethod,
             createdAt: serverTimestamp(),
           });
+          txRecorded = true;
         }
 
-        tx.update(doc(db, 'orders', order.id), {
+        tx.update(orderRef, {
           status: nextStatus,
-          stockDeducted: order.stockDeducted || shouldDeduct,
+          stockDeducted: shouldRestore ? false : currentStockDeducted || shouldDeduct,
           updatedAt: serverTimestamp(),
         });
 
@@ -1568,7 +1761,7 @@ export default function App() {
         });
       }
 
-      if (shouldRecordTx) {
+      if (txRecorded) {
         void syncTransactionToSheets({
           orderNumber: order.orderNumber,
           source: 'Online',
@@ -1577,12 +1770,68 @@ export default function App() {
           paymentMethod: order.paymentMethod,
           total: order.total,
           estimatedProfit: completedProfit,
+          computeProfitOnServer: !isAdminKasir,
         });
       }
 
-      showToast(`Status pesanan #${order.orderNumber} diperbarui.`);
+      showToast(
+        stockRestored
+          ? `Pesanan #${order.orderNumber} dibatalkan & stok produk dikembalikan otomatis.`
+          : `Status pesanan #${order.orderNumber} diperbarui.`
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `orders/${order.id}`);
+    }
+  };
+
+  const handleManualSyncOrderToSheets = async (order: OnlineOrder) => {
+    let estProfit = 0;
+    if (isAdminKasir) {
+      order.items.forEach((it) => {
+        const hpp = costs[it.productId]?.hpp ?? Math.round(it.price * 0.6);
+        estProfit += (it.price - hpp) * it.qty;
+      });
+    }
+    const ok = await syncTransactionToSheets({
+      orderNumber: order.orderNumber,
+      source: 'Online',
+      customerName: order.customerName,
+      items: order.items,
+      paymentMethod: order.paymentMethod,
+      total: order.total,
+      estimatedProfit: isAdminKasir ? Math.round(estProfit) : 0,
+      date: order.createdAt?.toDate ? order.createdAt.toDate().toLocaleString('id-ID') : undefined,
+      computeProfitOnServer: !isAdminKasir,
+      force: true,
+    });
+    if (ok) {
+      showToast(`Pesanan #${order.orderNumber} berhasil dikirim ke Google Sheets!`);
+    }
+  };
+
+  const handleManualSyncTxToSheets = async (t: TransactionRecord) => {
+    const calcProfit =
+      t.profitPending && isAdminKasir && Object.keys(costs).length > 0
+        ? Math.round(
+            t.items.reduce((sum, it) => {
+              const hpp = costs[it.productId]?.hpp ?? Math.round(it.price * 0.6);
+              return sum + (it.price - hpp) * it.qty;
+            }, 0)
+          )
+        : t.estimatedProfit;
+    const ok = await syncTransactionToSheets({
+      orderNumber: t.orderNumber,
+      source: t.source === 'online' ? 'Online' : 'POS',
+      customerName: t.customerName,
+      items: t.items,
+      paymentMethod: t.paymentMethod,
+      total: t.total,
+      estimatedProfit: calcProfit,
+      date: t.createdAt?.toDate ? t.createdAt.toDate().toLocaleString('id-ID') : undefined,
+      force: true,
+    });
+    if (ok) {
+      showToast(`Transaksi #${t.orderNumber} berhasil dikirim ke Google Sheets!`);
     }
   };
 
@@ -1960,6 +2209,10 @@ export default function App() {
                 bmhpItems={bmhpItems}
                 orders={orders}
                 transactions={transactions}
+                txLimit={txLimit}
+                onLoadMoreTransactions={() => setTxLimit((prev) => prev + 100)}
+                onSyncTxToSheets={handleManualSyncTxToSheets}
+                onOpenReceipt={(r) => setActiveReceipt(r)}
                 onNavigateTab={(tab, sub) => {
                   setActiveTab(tab);
                   if (sub) setStockSubTab(sub);
@@ -2030,6 +2283,7 @@ export default function App() {
                 storeConfig={publicConfig}
                 onUpdateStatus={handleUpdateOrderStatus}
                 onUpdateShippingFee={handleUpdateOrderShippingFee}
+                onSyncToSheets={handleManualSyncOrderToSheets}
                 onOpenReceipt={(r) => setActiveReceipt(r)}
                 onOpenStorefront={() => switchMode('storefront')}
               />
@@ -2065,6 +2319,11 @@ export default function App() {
         receipt={activeReceipt}
         storeName={publicConfig.storeName}
         instagramHandle={publicConfig.instagramHandle}
+        qrisImageUrl={publicConfig.qrisImageUrl}
+        qrisPayload={publicConfig.qrisPayload}
+        bankName={publicConfig.bankName}
+        bankAccountNumber={publicConfig.bankAccountNumber}
+        bankAccountHolder={publicConfig.bankAccountHolder}
         onClose={() => setActiveReceipt(null)}
       />
     </div>

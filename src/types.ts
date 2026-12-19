@@ -4,6 +4,9 @@ export type ProductCategory = string;
 
 export const DEFAULT_CATEGORIES: string[] = ['Cookies', 'Puding', 'Hampers'];
 
+export const DEFAULT_STORE_ADDRESS =
+  '3JQW+9JM, Jl. Babakan Hantap No.125, RT.04/RW.08, Babakan Surabaya, Kec. Kiaracondong, Kota Bandung, Jawa Barat 40281';
+
 export type UserRole = 'admin' | 'admin_kasir' | 'kasir';
 
 export interface TeamMember {
@@ -144,6 +147,7 @@ export interface TransactionRecord {
   items: OrderItem[];
   total: number;
   estimatedProfit: number;
+  profitPending?: boolean;
   paymentMethod: PaymentMethod;
   createdAt?: Timestamp | null;
 }
@@ -235,6 +239,7 @@ export interface ReceiptData {
   orderNumber: string;
   date: string;
   customerName: string;
+  customerPhone?: string;
   items: OrderItem[];
   subtotal?: number;
   shippingFee?: number;

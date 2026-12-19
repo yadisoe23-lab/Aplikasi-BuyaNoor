@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { doc, onSnapshot } from 'firebase/firestore';
+import { doc, getDoc, onSnapshot } from 'firebase/firestore';
 import {
   ShoppingBag,
   Plus,
@@ -21,9 +21,12 @@ import {
   Clock,
   PackageCheck,
   XCircle,
+  Download,
+  RefreshCw,
 } from 'lucide-react';
 import {
   DEFAULT_CATEGORIES,
+  DEFAULT_STORE_ADDRESS,
   type DeliveryType,
   type OnlinePaymentMethod,
   type OrderItem,
@@ -39,7 +42,7 @@ import { BAKERY_ASSETS } from '../data/assets';
 import { ProductImage } from '../components/ProductImage';
 import { StoreLogo } from '../components/StoreLogo';
 import { DeliveryMapPicker, type PickedLocation } from '../components/DeliveryMapPicker';
-import { buildDynamicQris } from '../lib/qris';
+import { buildDynamicQris, downloadQrisCardPng } from '../lib/qris';
 import {
   buildGoogleMapsPinUrl,
   calculateShippingFeeFromDistance,
@@ -164,9 +167,15 @@ export function StorefrontView({
   const [selectedZoneId, setSelectedZoneId] = useState<string>(availableZones[0]?.id || '');
 
   const [showStaticQris, setShowStaticQris] = useState(false);
+  const [showTrackStaticQris, setShowTrackStaticQris] = useState(false);
+  const [showCompletedPayment, setShowCompletedPayment] = useState(false);
   const [copiedBank, setCopiedBank] = useState(false);
+  const [copiedAddress, setCopiedAddress] = useState(false);
+  const [downloadingQris, setDownloadingQris] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [confirmed, setConfirmed] = useState<ConfirmedState | null>(null);
+  const confirmedQrRef = useRef<HTMLDivElement | null>(null);
+  const trackQrRef = useRef<HTMLDivElement | null>(null);
 
   // Lacak Pesanan state
   const [recentOrders, setRecentOrders] = useState<string[]>(() => {
@@ -262,16 +271,41 @@ export function StorefrontView({
     setTrackOpen(true);
   };
 
+  const handleRefreshTracker = async () => {
+    if (!activeTrackId) return;
+    setTrackLoading(true);
+    setTrackError('');
+    try {
+      const snap = await getDoc(doc(db, 'publicOrderTracking', activeTrackId));
+      if (snap.exists()) {
+        setTrackedOrder(snap.data() as PublicOrderTracking);
+      } else {
+        setTrackedOrder(null);
+        setTrackError(
+          `Pesanan #${activeTrackId} tidak ditemukan. Periksa kembali nomor pesanan Anda.`
+        );
+      }
+    } catch {
+      setTrackError('Gagal menyegarkan status pesanan. Silakan coba beberapa saat lagi.');
+    } finally {
+      setTrackLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    setShowTrackStaticQris(false);
+    setShowCompletedPayment(false);
+  }, [activeTrackId]);
+
   useEffect(() => {
     if (!hasStoreCoords) setUseZoneFallback(true);
   }, [hasStoreCoords]);
 
   useEffect(() => {
-    // Cash di Toko hanya tersedia untuk Ambil di Toko
-    if (deliveryType !== 'pickup' && paymentMethod === 'cash_pickup') {
+    if (paymentMethod === 'cash_pickup') {
       setPaymentMethod('qris');
     }
-  }, [deliveryType, paymentMethod]);
+  }, [paymentMethod]);
 
   const q = search.trim().toLowerCase();
   const visibleProducts = products.filter((p) => {
@@ -350,6 +384,8 @@ export function StorefrontView({
     );
   };
 
+  const storeAddress = (config.storeAddressLabel || '').trim() || DEFAULT_STORE_ADDRESS;
+
   const handleCopyBank = async () => {
     if (!config.bankAccountNumber) return;
     try {
@@ -358,6 +394,37 @@ export function StorefrontView({
       window.setTimeout(() => setCopiedBank(false), 2000);
     } catch {
       // Abaikan jika clipboard ditolak
+    }
+  };
+
+  const handleCopyAddress = async () => {
+    try {
+      await navigator.clipboard.writeText(storeAddress);
+      setCopiedAddress(true);
+      window.setTimeout(() => setCopiedAddress(false), 2000);
+    } catch {
+      // Abaikan jika clipboard ditolak
+    }
+  };
+
+  const handleDownloadQrisPng = async (opts: {
+    container: HTMLDivElement | null;
+    useStaticImg: boolean;
+    orderNumber: string;
+    amount: number;
+  }) => {
+    setDownloadingQris(true);
+    try {
+      const svgEl = opts.useStaticImg ? null : opts.container?.querySelector('svg') ?? null;
+      await downloadQrisCardPng({
+        svgElement: svgEl,
+        staticImageUrl: opts.useStaticImg ? config.qrisImageUrl : null,
+        storeName: config.storeName,
+        orderNumber: opts.orderNumber,
+        amount: opts.amount,
+      });
+    } finally {
+      setDownloadingQris(false);
     }
   };
 
@@ -487,17 +554,10 @@ export function StorefrontView({
     return `https://wa.me/${adminWa}?text=${encodeURIComponent(lines.join('\n'))}`;
   }, [confirmed, adminWa, config, hasBankInfo]);
 
-  const paymentOptions: Array<{ id: OnlinePaymentMethod; label: string }> =
-    deliveryType === 'pickup'
-      ? [
-          { id: 'qris', label: 'QRIS' },
-          { id: 'transfer', label: 'Transfer Bank' },
-          { id: 'cash_pickup', label: 'Cash di Toko' },
-        ]
-      : [
-          { id: 'qris', label: 'QRIS' },
-          { id: 'transfer', label: 'Transfer Bank' },
-        ];
+  const paymentOptions: Array<{ id: OnlinePaymentMethod; label: string }> = [
+    { id: 'qris', label: 'QRIS' },
+    { id: 'transfer', label: 'Transfer Bank' },
+  ];
 
   return (
     <div className="min-h-screen bg-[#FDFBF7] text-[#231A16] flex flex-col">
@@ -781,7 +841,7 @@ export function StorefrontView({
                   )}
                 </div>
 
-                {/* QRIS Dinamis / Statis */}
+                {/* QRIS Dinamis / Statis + Download PNG */}
                 {confirmed.paymentMethod === 'qris' && (
                   <div className="bg-[#FDFBF7] border border-[#EAE0D2] rounded-2xl p-4 flex flex-col items-center gap-3">
                     <p className="text-xs font-semibold text-[#231A16]">
@@ -790,39 +850,81 @@ export function StorefrontView({
                         : 'Scan QRIS untuk Pembayaran'}
                     </p>
 
-                    {confirmedDynamicQris && !showStaticQris ? (
-                      <div className="bg-white p-3 rounded-xl border border-[#EAE0D2]">
-                        <QRCodeSVG value={confirmedDynamicQris} size={190} level="M" />
-                      </div>
-                    ) : config.qrisImageUrl ? (
-                      <img
-                        src={config.qrisImageUrl}
-                        alt={`QRIS resmi ${config.storeName}`}
-                        className="w-52 h-auto max-h-64 object-contain rounded-xl bg-white p-2 border border-[#EAE0D2]"
-                      />
-                    ) : (
-                      <QRCodeSVG
-                        value={`QRIS|${config.storeName.toUpperCase()}|ORD:${confirmed.orderNumber}|AMT:${confirmed.total}`}
-                        size={170}
-                        level="M"
-                      />
-                    )}
+                    <div ref={confirmedQrRef} className="inline-flex justify-center">
+                      {confirmedDynamicQris && !showStaticQris ? (
+                        <div className="bg-white p-3 rounded-xl border border-[#EAE0D2]">
+                          <QRCodeSVG value={confirmedDynamicQris} size={190} level="M" />
+                        </div>
+                      ) : config.qrisImageUrl ? (
+                        <img
+                          src={config.qrisImageUrl}
+                          alt={`QRIS resmi ${config.storeName}`}
+                          className="w-52 h-auto max-h-64 object-contain rounded-xl bg-white p-2 border border-[#EAE0D2]"
+                        />
+                      ) : (
+                        <QRCodeSVG
+                          value={`QRIS|${config.storeName.toUpperCase()}|ORD:${confirmed.orderNumber}|AMT:${confirmed.total}`}
+                          size={170}
+                          level="M"
+                        />
+                      )}
+                    </div>
 
-                    {confirmedDynamicQris && config.qrisImageUrl && (
+                    <div className="flex flex-wrap items-center justify-center gap-2">
                       <button
                         type="button"
-                        onClick={() => setShowStaticQris((v) => !v)}
-                        className="text-[11px] font-semibold text-[#9C5312] underline cursor-pointer"
+                        disabled={downloadingQris}
+                        onClick={() =>
+                          void handleDownloadQrisPng({
+                            container: confirmedQrRef.current,
+                            useStaticImg: Boolean(!(confirmedDynamicQris && !showStaticQris) && config.qrisImageUrl),
+                            orderNumber: confirmed.orderNumber,
+                            amount: confirmed.total,
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-[#EAE0D2] hover:bg-[#F7F1E7] text-[11px] font-semibold text-[#231A16] cursor-pointer"
                       >
-                        {showStaticQris ? 'Gunakan QRIS Dinamis Otomatis' : 'Lihat Gambar QRIS Statis Asli'}
+                        <Download className="w-3.5 h-3.5 text-[#C26D1F]" />
+                        {downloadingQris ? 'Menyiapkan...' : 'Download QRIS (PNG)'}
                       </button>
-                    )}
+
+                      {confirmedDynamicQris && config.qrisImageUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setShowStaticQris((v) => !v)}
+                          className="text-[11px] font-semibold text-[#9C5312] underline cursor-pointer"
+                        >
+                          {showStaticQris ? 'Gunakan QRIS Dinamis Otomatis' : 'Lihat Gambar QRIS Statis Asli'}
+                        </button>
+                      )}
+                    </div>
 
                     <p className="text-[11px] text-[#6B5B53]">
                       {confirmedDynamicQris && !showStaticQris
                         ? `Nominal ${formatRp(confirmed.total)} otomatis terisi di aplikasi pembayaran Anda.`
                         : `Pastikan nominal sesuai total ${formatRp(confirmed.total)} lalu konfirmasi via WhatsApp.`}
                     </p>
+                  </div>
+                )}
+
+                {/* Alamat Ambil di Toko / Pickup Kurir Pembeli */}
+                {(confirmed.deliveryType === 'pickup' || confirmed.deliveryType === 'buyer_courier') && (
+                  <div className="bg-[#FDFBF7] border border-[#EAE0D2] rounded-2xl p-4 text-left space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#231A16]">
+                        <MapPin className="w-3.5 h-3.5 text-[#C26D1F]" />
+                        Alamat Pengambilan Toko
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleCopyAddress}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-[#EAE0D2] text-[11px] font-semibold text-[#231A16] cursor-pointer"
+                      >
+                        {copiedAddress ? <Check className="w-3 h-3 text-emerald-700" /> : <Copy className="w-3 h-3" />}
+                        {copiedAddress ? 'Tersalin' : 'Salin Alamat'}
+                      </button>
+                    </div>
+                    <p className="text-xs text-[#4A3D36] leading-relaxed">{storeAddress}</p>
                   </div>
                 )}
 
@@ -954,44 +1056,74 @@ export function StorefrontView({
                             {([
                               {
                                 id: 'pickup',
-                                label: 'Ambil di Toko (Gratis)',
-                                desc: config.storeAddressLabel || 'Langsung ambil di dapur/toko kami.',
+                                label: 'Ambil di Toko (Ongkos Kirim Gratis)',
+                                desc: storeAddress,
                                 icon: Store,
+                                showCopyAddress: true,
                               },
                               {
                                 id: 'seller_delivery',
                                 label: 'Antar oleh Penjual (Est. Ongkir)',
                                 desc: 'Tentukan titik peta atau zona untuk hitung ongkir otomatis.',
                                 icon: Truck,
+                                showCopyAddress: false,
                               },
                               {
                                 id: 'buyer_courier',
                                 label: 'Kurir Diatur Pembeli',
                                 desc: 'Anda pesan GoSend/Grab/ojol sendiri untuk ambil ke toko (ongkir bayar langsung ke kurir).',
                                 icon: Package,
+                                showCopyAddress: true,
                               },
                             ] as const).map((opt) => {
                               const Icon = opt.icon;
                               const active = deliveryType === opt.id;
                               return (
-                                <button
+                                <div
                                   key={opt.id}
-                                  type="button"
-                                  onClick={() => setDeliveryType(opt.id)}
-                                  className={`p-3 rounded-xl border text-left flex items-start gap-2.5 cursor-pointer transition-colors ${
+                                  className={`rounded-xl border transition-colors ${
                                     active
                                       ? 'bg-[#231A16] border-[#231A16] text-white'
                                       : 'bg-white border-[#EAE0D2] text-[#231A16] hover:bg-[#FDFBF7]'
                                   }`}
                                 >
-                                  <Icon className={`w-4 h-4 shrink-0 mt-0.5 ${active ? 'text-[#F5B06B]' : 'text-[#C26D1F]'}`} />
-                                  <div className="min-w-0">
-                                    <p className="text-xs font-semibold">{opt.label}</p>
-                                    <p className={`text-[11px] mt-0.5 ${active ? 'text-white/75' : 'text-[#6B5B53]'}`}>
-                                      {opt.desc}
-                                    </p>
-                                  </div>
-                                </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setDeliveryType(opt.id)}
+                                    className="w-full p-3 text-left flex items-start gap-2.5 cursor-pointer"
+                                  >
+                                    <Icon className={`w-4 h-4 shrink-0 mt-0.5 ${active ? 'text-[#F5B06B]' : 'text-[#C26D1F]'}`} />
+                                    <div className="min-w-0 flex-1">
+                                      <p className="text-xs font-semibold">{opt.label}</p>
+                                      <p className={`text-[11px] mt-0.5 leading-relaxed ${active ? 'text-white/80' : 'text-[#6B5B53]'}`}>
+                                        {opt.desc}
+                                      </p>
+                                    </div>
+                                  </button>
+                                  {opt.showCopyAddress && (
+                                    <div
+                                      className={`px-3 pb-2.5 pt-1 flex items-center justify-between gap-2 text-[11px] border-t ${
+                                        active ? 'border-white/15 text-white/80' : 'border-[#F3ECE1] text-[#6B5B53]'
+                                      }`}
+                                    >
+                                      <span className="truncate">
+                                        {opt.id === 'buyer_courier' ? `Alamat pickup: ${storeAddress}` : 'Lokasi pengambilan toko'}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={handleCopyAddress}
+                                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg font-semibold cursor-pointer shrink-0 ${
+                                          active
+                                            ? 'bg-white/15 hover:bg-white/25 text-white'
+                                            : 'bg-[#FDFBF7] border border-[#EAE0D2] text-[#231A16]'
+                                        }`}
+                                      >
+                                        {copiedAddress ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                                        {copiedAddress ? 'Tersalin' : 'Salin Alamat'}
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
                               );
                             })}
                           </div>
@@ -1111,10 +1243,10 @@ export function StorefrontView({
                           className="w-full rounded-xl border border-[#E2D6C5] px-3.5 py-2.5 text-sm outline-none focus:border-[#C26D1F]"
                         />
 
-                        {/* Metode Pembayaran (Tanpa COD) */}
+                        {/* Metode Pembayaran (QRIS & Transfer Bank) */}
                         <div>
                           <p className="text-xs font-medium text-[#6B5B53] mb-1.5">Metode Pembayaran</p>
-                          <div className={`grid gap-2 ${paymentOptions.length === 3 ? 'grid-cols-3' : 'grid-cols-2'}`}>
+                          <div className="grid grid-cols-2 gap-2">
                             {paymentOptions.map((m) => (
                               <button
                                 key={m.id}
@@ -1334,9 +1466,20 @@ export function StorefrontView({
                             Dibuat: {formatDateTime(trackedOrder.createdAt)} · Update: {formatDateTime(trackedOrder.updatedAt)}
                           </p>
                         </div>
-                        <span className="text-xs font-semibold text-[#9C5312]">
-                          {deliveryText} · {paymentText}
-                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-semibold text-[#9C5312]">
+                            {deliveryText} · {paymentText}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void handleRefreshTracker()}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white border border-[#EAE0D2] hover:bg-[#F7F1E7] text-[11px] font-semibold text-[#231A16] cursor-pointer"
+                            title="Segarkan status terbaru"
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                            Refresh
+                          </button>
+                        </div>
                       </div>
 
                       {isCancelled ? (
@@ -1424,43 +1567,155 @@ export function StorefrontView({
                       </div>
                     </div>
 
-                    {/* Info Transfer Bank bila belum selesai */}
-                    {trackedOrder.paymentMethod === 'transfer' &&
-                      trackedOrder.status !== 'completed' &&
-                      trackedOrder.status !== 'cancelled' && (
-                        <div className="bg-[#FDFBF7] border border-[#EAE0D2] rounded-2xl p-4 space-y-2 text-xs">
-                          <div className="flex items-center gap-2 font-semibold text-[#231A16]">
-                            <Landmark className="w-4 h-4 text-[#C26D1F]" />
-                            Rekening Pembayaran
-                          </div>
-                          {hasBankInfo && (
-                            <div className="flex items-center justify-between gap-2 bg-white border border-[#EAE0D2] rounded-xl p-3">
-                              <div className="min-w-0">
-                                <p className="font-semibold text-[#231A16]">{config.bankName}</p>
-                                <p className="font-mono font-bold text-[#9C5312] tabular-nums">
-                                  {config.bankAccountNumber}
-                                </p>
-                                {config.bankAccountHolder && (
-                                  <p className="text-[11px] text-[#6B5B53]">
-                                    a.n. {config.bankAccountHolder}
-                                  </p>
+                    {/* Alamat Toko untuk Ambil di Toko / Kurir Pembeli */}
+                    {(trackedOrder.deliveryType === 'pickup' || trackedOrder.deliveryType === 'buyer_courier') && (
+                      <div className="bg-[#FDFBF7] border border-[#EAE0D2] rounded-2xl p-4 space-y-2 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-[#231A16]">
+                            <MapPin className="w-4 h-4 text-[#C26D1F]" />
+                            Alamat Toko (Ambil / Pickup Kurir)
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleCopyAddress}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-[#EAE0D2] text-[11px] font-semibold cursor-pointer"
+                          >
+                            {copiedAddress ? <Check className="w-3 h-3 text-emerald-700" /> : <Copy className="w-3 h-3" />}
+                            {copiedAddress ? 'Tersalin' : 'Salin Alamat'}
+                          </button>
+                        </div>
+                        <p className="text-[#4A3D36] leading-relaxed">{storeAddress}</p>
+                      </div>
+                    )}
+
+                    {/* Pembayaran QRIS / Transfer Bank (Selalu dapat dicek ulang & diunduh di Lacak Pesanan) */}
+                    {(() => {
+                      const isActiveUnpaid =
+                        trackedOrder.status !== 'completed' && trackedOrder.status !== 'cancelled';
+                      const shouldShowPaymentPanel = isActiveUnpaid || showCompletedPayment;
+                      const trackedDynamicQris =
+                        trackedOrder.paymentMethod === 'qris'
+                          ? buildDynamicQris(config.qrisPayload, trackedOrder.total)
+                          : null;
+
+                      if (trackedOrder.paymentMethod !== 'qris' && trackedOrder.paymentMethod !== 'transfer') {
+                        return null;
+                      }
+
+                      return (
+                        <div className="space-y-2">
+                          {!isActiveUnpaid && (
+                            <button
+                              type="button"
+                              onClick={() => setShowCompletedPayment((v) => !v)}
+                              className="text-xs font-semibold text-[#9C5312] underline cursor-pointer"
+                            >
+                              {showCompletedPayment
+                                ? 'Sembunyikan Info Pembayaran'
+                                : trackedOrder.paymentMethod === 'qris'
+                                  ? 'Lihat Ulang / Download QRIS Pembayaran'
+                                  : 'Lihat Rekening Transfer'}
+                            </button>
+                          )}
+
+                          {shouldShowPaymentPanel && trackedOrder.paymentMethod === 'qris' && (
+                            <div className="bg-[#FDFBF7] border border-[#EAE0D2] rounded-2xl p-4 flex flex-col items-center gap-3 text-center">
+                              <p className="text-xs font-semibold text-[#231A16]">
+                                {trackedDynamicQris && !showTrackStaticQris
+                                  ? `QRIS Dinamis · ${formatRp(trackedOrder.total)}`
+                                  : `QRIS Pembayaran · ${formatRp(trackedOrder.total)}`}
+                              </p>
+
+                              <div ref={trackQrRef} className="inline-flex justify-center">
+                                {trackedDynamicQris && !showTrackStaticQris ? (
+                                  <div className="bg-white p-3 rounded-xl border border-[#EAE0D2]">
+                                    <QRCodeSVG value={trackedDynamicQris} size={180} level="M" />
+                                  </div>
+                                ) : config.qrisImageUrl ? (
+                                  <img
+                                    src={config.qrisImageUrl}
+                                    alt={`QRIS ${config.storeName}`}
+                                    className="w-48 h-auto max-h-60 object-contain rounded-xl bg-white p-2 border border-[#EAE0D2]"
+                                  />
+                                ) : (
+                                  <QRCodeSVG
+                                    value={`QRIS|${config.storeName.toUpperCase()}|ORD:${trackedOrder.orderNumber}|AMT:${trackedOrder.total}`}
+                                    size={165}
+                                    level="M"
+                                  />
                                 )}
                               </div>
-                              <button
-                                type="button"
-                                onClick={handleCopyBank}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#EAE0D2] text-[11px] font-semibold cursor-pointer shrink-0"
-                              >
-                                {copiedBank ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
-                                {copiedBank ? 'Tersalin' : 'Salin'}
-                              </button>
+
+                              <div className="flex flex-wrap items-center justify-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={downloadingQris}
+                                  onClick={() =>
+                                    void handleDownloadQrisPng({
+                                      container: trackQrRef.current,
+                                      useStaticImg: Boolean(
+                                        !(trackedDynamicQris && !showTrackStaticQris) && config.qrisImageUrl
+                                      ),
+                                      orderNumber: trackedOrder.orderNumber,
+                                      amount: trackedOrder.total,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-[#EAE0D2] hover:bg-[#F7F1E7] text-[11px] font-semibold text-[#231A16] cursor-pointer"
+                                >
+                                  <Download className="w-3.5 h-3.5 text-[#C26D1F]" />
+                                  {downloadingQris ? 'Menyiapkan...' : 'Download QRIS (PNG)'}
+                                </button>
+
+                                {trackedDynamicQris && config.qrisImageUrl && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setShowTrackStaticQris((v) => !v)}
+                                    className="text-[11px] font-semibold text-[#9C5312] underline cursor-pointer"
+                                  >
+                                    {showTrackStaticQris ? 'Gunakan QRIS Dinamis' : 'Lihat Gambar QRIS Statis'}
+                                  </button>
+                                )}
+                              </div>
                             </div>
                           )}
-                          <p className="text-[#9C5312] font-medium">
-                            Silahkan kirim bukti transfer dan konfirmasi via WhatsApp.
-                          </p>
+
+                          {shouldShowPaymentPanel && trackedOrder.paymentMethod === 'transfer' && (
+                            <div className="bg-[#FDFBF7] border border-[#EAE0D2] rounded-2xl p-4 space-y-2 text-xs">
+                              <div className="flex items-center gap-2 font-semibold text-[#231A16]">
+                                <Landmark className="w-4 h-4 text-[#C26D1F]" />
+                                Rekening Pembayaran · {formatRp(trackedOrder.total)}
+                              </div>
+                              {hasBankInfo && (
+                                <div className="flex items-center justify-between gap-2 bg-white border border-[#EAE0D2] rounded-xl p-3">
+                                  <div className="min-w-0">
+                                    <p className="font-semibold text-[#231A16]">{config.bankName}</p>
+                                    <p className="font-mono font-bold text-[#9C5312] tabular-nums">
+                                      {config.bankAccountNumber}
+                                    </p>
+                                    {config.bankAccountHolder && (
+                                      <p className="text-[11px] text-[#6B5B53]">
+                                        a.n. {config.bankAccountHolder}
+                                      </p>
+                                    )}
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={handleCopyBank}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#EAE0D2] text-[11px] font-semibold cursor-pointer shrink-0"
+                                  >
+                                    {copiedBank ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
+                                    {copiedBank ? 'Tersalin' : 'Salin'}
+                                  </button>
+                                </div>
+                              )}
+                              <p className="text-[#9C5312] font-medium">
+                                Silahkan kirim bukti transfer dan konfirmasi via WhatsApp.
+                              </p>
+                            </div>
+                          )}
                         </div>
-                      )}
+                      );
+                    })()}
 
                     {trackWaUrl && (
                       <a

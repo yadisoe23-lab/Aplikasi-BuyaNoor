@@ -343,8 +343,17 @@ Ensure every single product name and price is spelled accurately without missing
   }
 });
 
+interface SheetsSyncItemInput {
+  productId?: string;
+  price?: number;
+  qty?: number;
+}
+
 interface SheetsSyncBody {
   webhookUrl?: string;
+  mode?: 'append' | 'update_profit';
+  computeProfitOnServer?: boolean;
+  items?: SheetsSyncItemInput[];
   row?: {
     orderNumber?: string;
     date?: string;
@@ -357,6 +366,87 @@ interface SheetsSyncBody {
     status?: string;
   };
 }
+
+interface FirebaseAppletConfig {
+  projectId: string;
+  firestoreDatabaseId: string;
+}
+
+function loadFirebaseAppletConfig(): FirebaseAppletConfig | null {
+  try {
+    const raw = fs.readFileSync(path.resolve(__dirname, 'firebase-applet-config.json'), 'utf8');
+    const parsed = JSON.parse(raw) as Partial<FirebaseAppletConfig>;
+    if (parsed.projectId && parsed.firestoreDatabaseId) {
+      return {
+        projectId: parsed.projectId,
+        firestoreDatabaseId: parsed.firestoreDatabaseId,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+const fbAppletConfig = loadFirebaseAppletConfig();
+const serverHppCache = new Map<string, number>();
+
+async function verifyFirebaseCallerRole(
+  authHeader: string | undefined,
+  minRole: 'staff' | 'admin_kasir'
+): Promise<boolean> {
+  if (!fbAppletConfig) return false;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return false;
+  const token = authHeader.slice(7).trim();
+  if (!token) return false;
+
+  const targetPath =
+    minRole === 'admin_kasir'
+      ? `documents/productCosts?pageSize=1`
+      : `documents/staffIntegrations/sheets`;
+
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      fbAppletConfig.projectId
+    )}/databases/${encodeURIComponent(fbAppletConfig.firestoreDatabaseId)}/${targetPath}`;
+    const resp = await fetch(url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(8000),
+    });
+    // 200 (authorized & found/listed) or 404 (authorized by rules, doc not created yet)
+    return resp.ok || resp.status === 404;
+  } catch {
+    return false;
+  }
+}
+
+app.post('/api/internal/cost-cache', async (req, res) => {
+  const authorized = await verifyFirebaseCallerRole(req.headers.authorization, 'admin_kasir');
+  if (!authorized) {
+    return res.status(403).json({ error: 'Akses ditolak. Hanya Admin atau Admin Kasir yang dapat memperbarui cache HPP.' });
+  }
+
+  const rawCosts = (req.body as { costs?: Record<string, unknown> } | undefined)?.costs;
+  if (!rawCosts || typeof rawCosts !== 'object' || Array.isArray(rawCosts)) {
+    return res.status(400).json({ error: 'Format data HPP tidak valid.' });
+  }
+
+  const entries = Object.entries(rawCosts).slice(0, 500);
+  const nextCache = new Map<string, number>();
+  for (const [productId, val] of entries) {
+    const cleanId = String(productId).trim();
+    const num = Number(val);
+    if (cleanId && /^[a-zA-Z0-9_-]{1,128}$/.test(cleanId) && Number.isFinite(num) && num >= 0 && num <= 100_000_000) {
+      nextCache.set(cleanId, Math.round(num));
+    }
+  }
+
+  serverHppCache.clear();
+  nextCache.forEach((v, k) => serverHppCache.set(k, v));
+
+  return res.json({ ok: true, cachedCount: serverHppCache.size });
+});
 
 function isValidAppsScriptUrl(rawUrl: string): boolean {
   try {
@@ -374,6 +464,11 @@ function isValidAppsScriptUrl(rawUrl: string): boolean {
 
 app.post('/api/sheets/sync', async (req, res) => {
   try {
+    const authorized = await verifyFirebaseCallerRole(req.headers.authorization, 'staff');
+    if (!authorized) {
+      return res.status(403).json({ error: 'Sesi staf tidak valid untuk sinkronisasi Google Sheets.' });
+    }
+
     const body = (req.body ?? {}) as SheetsSyncBody;
     const webhookUrl = String(body.webhookUrl ?? '').trim();
     if (!webhookUrl || !isValidAppsScriptUrl(webhookUrl)) {
@@ -383,7 +478,25 @@ app.post('/api/sheets/sync', async (req, res) => {
     }
 
     const r = body.row ?? {};
+    let resolvedProfit = Number.isFinite(Number(r.estimatedProfit)) ? Number(r.estimatedProfit) : 0;
+    let profitComputedOnServer = false;
+
+    if (body.computeProfitOnServer && Array.isArray(body.items) && serverHppCache.size > 0) {
+      let sumProfit = 0;
+      for (const it of body.items.slice(0, 40)) {
+        const pid = String(it?.productId ?? '').trim();
+        const price = Number(it?.price);
+        const qty = Number(it?.qty);
+        if (!Number.isFinite(price) || !Number.isFinite(qty) || qty <= 0) continue;
+        const hpp = pid && serverHppCache.has(pid) ? (serverHppCache.get(pid) ?? 0) : Math.round(price * 0.6);
+        sumProfit += (price - hpp) * qty;
+      }
+      resolvedProfit = Math.round(sumProfit);
+      profitComputedOnServer = true;
+    }
+
     const payload = {
+      mode: body.mode === 'update_profit' ? 'update_profit' : 'append',
       orderNumber: String(r.orderNumber ?? '').slice(0, 60),
       date: String(r.date ?? new Date().toLocaleString('id-ID')).slice(0, 60),
       source: String(r.source ?? 'POS').slice(0, 30),
@@ -391,7 +504,7 @@ app.post('/api/sheets/sync', async (req, res) => {
       itemsSummary: String(r.itemsSummary ?? '').slice(0, 500),
       paymentMethod: String(r.paymentMethod ?? 'QRIS').slice(0, 30),
       total: Number.isFinite(Number(r.total)) ? Number(r.total) : 0,
-      estimatedProfit: Number.isFinite(Number(r.estimatedProfit)) ? Number(r.estimatedProfit) : 0,
+      estimatedProfit: resolvedProfit,
       status: String(r.status ?? 'LUNAS').slice(0, 30),
     };
 
@@ -416,7 +529,7 @@ app.post('/api/sheets/sync', async (req, res) => {
       });
     }
 
-    return res.json({ ok: true });
+    return res.json({ ok: true, profitComputedOnServer });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Gagal terhubung ke Google Sheets.';
     console.error('[Sheets Sync Error]', msg);

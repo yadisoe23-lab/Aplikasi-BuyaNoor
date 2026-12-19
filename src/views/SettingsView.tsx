@@ -27,7 +27,7 @@ import {
   RotateCcw,
   Lock,
 } from 'lucide-react';
-import type { PrivateSettings, PublicStoreConfig, ShippingZone, TeamMember } from '../types';
+import { DEFAULT_STORE_ADDRESS, type PrivateSettings, type PublicStoreConfig, type ShippingZone, type TeamMember } from '../types';
 import { useToast } from '../components/ToastProvider';
 import { DeliveryMapPicker } from '../components/DeliveryMapPicker';
 import {
@@ -36,7 +36,7 @@ import {
   isValidQrisPayload,
 } from '../lib/qris';
 import { DEFAULT_SHIPPING_ZONES } from '../lib/shipping';
-import { OWNER_EMAIL } from '../lib/firebase';
+import { auth, OWNER_EMAIL } from '../lib/firebase';
 import { slugId } from '../lib/format';
 import { BAKERY_ASSETS } from '../data/assets';
 import { StoreLogo } from '../components/StoreLogo';
@@ -48,6 +48,19 @@ const APPS_SCRIPT_CODE = `function doPost(e) {
     sheet.appendRow(["No. Order", "Tanggal", "Sumber", "Pelanggan", "Rincian Item", "Metode", "Total (Rp)", "Estimasi Laba (Rp)", "Status"]);
   }
   var d = JSON.parse(e.postData.contents);
+  var lastRow = sheet.getLastRow();
+  if (d.orderNumber && lastRow > 1) {
+    var ids = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+    for (var i = ids.length - 1; i >= 0; i--) {
+      if (String(ids[i][0]) === String(d.orderNumber)) {
+        var rowIdx = i + 2;
+        sheet.getRange(rowIdx, 8).setValue(d.estimatedProfit);
+        sheet.getRange(rowIdx, 9).setValue(d.status);
+        return ContentService.createTextOutput(JSON.stringify({ ok: true, updated: true }))
+          .setMimeType(ContentService.MimeType.JSON);
+      }
+    }
+  }
   sheet.appendRow([d.orderNumber, d.date, d.source, d.customerName, d.itemsSummary, d.paymentMethod, d.total, d.estimatedProfit, d.status]);
   return ContentService.createTextOutput(JSON.stringify({ ok: true }))
     .setMimeType(ContentService.MimeType.JSON);
@@ -240,7 +253,9 @@ export function SettingsView({
   // Lokasi Toko & Ongkos Kirim Peta
   const [storeLat, setStoreLat] = useState<number | undefined>(publicConfig.storeLat);
   const [storeLng, setStoreLng] = useState<number | undefined>(publicConfig.storeLng);
-  const [storeAddressLabel, setStoreAddressLabel] = useState(publicConfig.storeAddressLabel || '');
+  const [storeAddressLabel, setStoreAddressLabel] = useState(
+    publicConfig.storeAddressLabel || DEFAULT_STORE_ADDRESS
+  );
   const [shippingBaseFee, setShippingBaseFee] = useState(publicConfig.shippingBaseFee ?? 8000);
   const [shippingBaseKm, setShippingBaseKm] = useState(publicConfig.shippingBaseKm ?? 2);
   const [shippingPerKm, setShippingPerKm] = useState(publicConfig.shippingPerKm ?? 3000);
@@ -293,7 +308,7 @@ export function SettingsView({
     setBankAccountHolder(publicConfig.bankAccountHolder || '');
     setStoreLat(publicConfig.storeLat);
     setStoreLng(publicConfig.storeLng);
-    setStoreAddressLabel(publicConfig.storeAddressLabel || '');
+    setStoreAddressLabel(publicConfig.storeAddressLabel || DEFAULT_STORE_ADDRESS);
     setShippingBaseFee(publicConfig.shippingBaseFee ?? 8000);
     setShippingBaseKm(publicConfig.shippingBaseKm ?? 2);
     setShippingPerKm(publicConfig.shippingPerKm ?? 3000);
@@ -472,9 +487,13 @@ export function SettingsView({
     setTestingSheets(true);
     setSheetsTestMsg(null);
     try {
+      const token = auth.currentUser ? await auth.currentUser.getIdToken() : '';
       const res = await fetch('/api/sheets/sync', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({
           webhookUrl: url,
           row: {
@@ -1227,7 +1246,7 @@ export function SettingsView({
             <div>
               <h4 className="font-semibold text-sm text-[#231A16]">Auto-Kirim Laporan ke Google Sheets</h4>
               <p className="text-xs text-[#6B5B53] mt-0.5">
-                Setiap transaksi lunas otomatis tercatat sebagai baris baru di Spreadsheet pribadi Anda. URL ini disimpan privat khusus pemilik.
+                Setiap transaksi lunas dari Admin, Admin Kasir, maupun Kasir otomatis tercatat ke Google Sheets. Pengaturan tersimpan permanen di Cloud (tidak hilang setelah Publish).
               </p>
             </div>
           </div>

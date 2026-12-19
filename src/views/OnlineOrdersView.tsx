@@ -11,8 +11,16 @@ import {
   Edit3,
   Check,
   X,
+  FileSpreadsheet,
+  Loader2,
 } from 'lucide-react';
-import type { OnlineOrder, OrderStatus, PublicStoreConfig, ReceiptData } from '../types';
+import {
+  DEFAULT_STORE_ADDRESS,
+  type OnlineOrder,
+  type OrderStatus,
+  type PublicStoreConfig,
+  type ReceiptData,
+} from '../types';
 import { formatDateTime, formatRp, sanitizeWaPhone } from '../lib/format';
 import { buildGoogleMapsPinUrl } from '../lib/shipping';
 
@@ -21,6 +29,7 @@ interface OnlineOrdersViewProps {
   storeConfig: PublicStoreConfig;
   onUpdateStatus: (order: OnlineOrder, nextStatus: OrderStatus) => Promise<void>;
   onUpdateShippingFee: (order: OnlineOrder, realShippingFee: number) => Promise<void>;
+  onSyncToSheets?: (order: OnlineOrder) => Promise<void>;
   onOpenReceipt: (receipt: ReceiptData) => void;
   onOpenStorefront: () => void;
 }
@@ -46,13 +55,17 @@ export function OnlineOrdersView({
   storeConfig,
   onUpdateStatus,
   onUpdateShippingFee,
+  onSyncToSheets,
   onOpenReceipt,
   onOpenStorefront,
 }: OnlineOrdersViewProps) {
   const [filter, setFilter] = useState<'all' | OrderStatus>('all');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [syncingId, setSyncingId] = useState<string | null>(null);
   const [editingShippingId, setEditingShippingId] = useState<string | null>(null);
   const [shippingInput, setShippingInput] = useState<number>(0);
+
+  const storeAddress = (storeConfig.storeAddressLabel || '').trim() || DEFAULT_STORE_ADDRESS;
 
   const filtered = orders.filter((o) => filter === 'all' || o.status === filter);
   const countBy = (st: OrderStatus) => orders.filter((o) => o.status === st).length;
@@ -213,16 +226,18 @@ export function OnlineOrdersView({
               waLines.push(`Pesanan #${order.orderNumber} (${itemsSummary}) sudah SIAP:`);
               if (isSellerDelivery) {
                 waLines.push(
-                  `Pesanan segera kami antar ke lokasi Anda${mapsUrl ? ` (${mapsUrl})` : ''}.`
+                  `Status: Pesanan SIAP DIANTAR ke alamat Anda (${order.address || '-'}${mapsUrl ? ` · ${mapsUrl}` : ''}).`
                 );
               } else if (isBuyerCourier) {
                 waLines.push(
-                  `Pesanan siap diambil oleh kurir yang Anda pesan di toko kami${storeConfig.storeAddressLabel ? ` (${storeConfig.storeAddressLabel})` : ''}.`
+                  `Status: Pesanan SIAP DI-PICKUP KURIR DI TOKO kami.`
                 );
+                waLines.push(`Alamat Pickup Toko: ${storeAddress}`);
               } else {
                 waLines.push(
-                  `Pesanan siap diambil langsung di toko kami${storeConfig.storeAddressLabel ? ` (${storeConfig.storeAddressLabel})` : ''}.`
+                  `Status: Pesanan SIAP DIAMBIL DI TOKO kami.`
                 );
+                waLines.push(`Alamat Toko: ${storeAddress}`);
               }
               waLines.push(`Total Tagihan: ${formatRp(order.total)} (${paymentLabel})`);
               if (order.paymentMethod === 'transfer') {
@@ -439,10 +454,15 @@ export function OnlineOrdersView({
                       </button>
                     )}
 
-                    {(order.status === 'pending' || order.status === 'processing') && (
+                    {(order.status === 'pending' || order.status === 'processing' || order.status === 'ready') && (
                       <button
                         type="button"
                         disabled={isBusy}
+                        title={
+                          order.stockDeducted
+                            ? 'Batalkan pesanan & kembalikan stok produk otomatis'
+                            : 'Batalkan pesanan'
+                        }
                         onClick={() => changeStatus(order, 'cancelled')}
                         className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#EAE0D2] hover:bg-rose-50 text-[#B91C1C] text-xs font-semibold cursor-pointer"
                       >
@@ -452,7 +472,30 @@ export function OnlineOrdersView({
                     )}
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {order.status === 'completed' && onSyncToSheets && (
+                      <button
+                        type="button"
+                        disabled={syncingId === order.id}
+                        onClick={async () => {
+                          setSyncingId(order.id);
+                          try {
+                            await onSyncToSheets(order);
+                          } finally {
+                            setSyncingId(null);
+                          }
+                        }}
+                        title="Kirim / perbarui baris pesanan ini ke Google Sheets"
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#EAE0D2] bg-white hover:bg-emerald-50 text-emerald-800 text-xs font-semibold cursor-pointer disabled:opacity-60"
+                      >
+                        {syncingId === order.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <FileSpreadsheet className="w-3.5 h-3.5" />
+                        )}
+                        Kirim ke Sheets
+                      </button>
+                    )}
                     {waNumber && (
                       <a
                         href={`https://wa.me/${waNumber}?text=${waMessage}`}
@@ -472,6 +515,7 @@ export function OnlineOrdersView({
                           orderNumber: order.orderNumber,
                           date: formatDateTime(order.createdAt),
                           customerName: order.customerName,
+                          customerPhone: order.customerPhone,
                           items: order.items,
                           subtotal: itemSubtotal,
                           shippingFee: isSellerDelivery ? shippingFee : 0,

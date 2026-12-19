@@ -213,7 +213,7 @@ service cloud.firestore {
       ])
       && data.keys().hasOnly([
         'orderNumber', 'source', 'customerName', 'items', 'total',
-        'estimatedProfit', 'paymentMethod', 'createdAt'
+        'estimatedProfit', 'profitPending', 'paymentMethod', 'createdAt'
       ])
       && data.orderNumber is string && data.orderNumber.size() >= 3 && data.orderNumber.size() <= 40
       && data.source in ['pos', 'online']
@@ -222,6 +222,7 @@ service cloud.firestore {
       && data.items[0] is map
       && data.total is number && data.total >= 0 && data.total <= 100000000
       && data.estimatedProfit is number && data.estimatedProfit >= -100000000 && data.estimatedProfit <= 100000000
+      && (!('profitPending' in data) || data.profitPending is bool)
       && data.paymentMethod in ['qris', 'tunai', 'transfer', 'cash_pickup', 'cod']
       && isValidTimestamp(data.createdAt);
     }
@@ -402,7 +403,7 @@ service cloud.firestore {
       allow list: if isStaff();
       allow create: if isValidId(orderId)
         && isValidOnlineOrder(incoming())
-        && incoming().paymentMethod in ['qris', 'transfer', 'cash_pickup']
+        && incoming().paymentMethod in ['qris', 'transfer']
         && incoming().deliveryType in ['pickup', 'buyer_courier', 'seller_delivery']
         && incoming().status == 'pending'
         && incoming().stockDeducted == false
@@ -418,12 +419,16 @@ service cloud.firestore {
       allow delete: if isValidId(orderId) && isAdminKasir();
     }
 
-    // Transactions: staff can record paid sales; only Admin & Admin Kasir can read historical KPI/profit records
+    // Transactions: staff can record paid sales; only Admin & Admin Kasir can read historical KPI/profit records or backfill profitPending
     match /transactions/{txId} {
       allow get: if isValidId(txId) && isAdminKasir();
       allow list: if isAdminKasir();
       allow create: if isValidId(txId) && isStaff() && isValidTransaction(incoming()) && incoming().createdAt == request.time;
-      allow update: if false;
+      allow update: if isValidId(txId)
+        && isAdminKasir()
+        && isValidTransaction(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['estimatedProfit', 'profitPending']);
       allow delete: if isValidId(txId) && isAdminKasir();
     }
 

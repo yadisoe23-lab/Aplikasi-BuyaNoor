@@ -155,3 +155,125 @@ export async function decodeQrisFromFile(file: File): Promise<string | null> {
     reader.readAsDataURL(file);
   });
 }
+
+function loadImage(src: string, crossOrigin?: 'anonymous' | 'use-credentials'): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    if (crossOrigin) img.crossOrigin = crossOrigin;
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Gagal memuat gambar QRIS.'));
+    img.src = src;
+  });
+}
+
+/** Unduh kartu pembayaran QRIS (nama toko, nomor order, nominal, kode QR) sebagai file PNG */
+export async function downloadQrisCardPng(options: {
+  svgElement?: SVGSVGElement | null;
+  staticImageUrl?: string | null;
+  storeName: string;
+  orderNumber: string;
+  amount: number;
+}): Promise<boolean> {
+  const width = 640;
+  const height = 820;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return false;
+
+  // Background krem hangat
+  ctx.fillStyle = '#FDFBF7';
+  ctx.fillRect(0, 0, width, height);
+
+  // Border luar
+  ctx.strokeStyle = '#EAE0D2';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(18, 18, width - 36, height - 36);
+
+  // Header brand
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#231A16';
+  ctx.font = 'bold 34px Georgia, serif';
+  ctx.fillText((options.storeName || 'BuyaNoor').slice(0, 32), width / 2, 82);
+
+  ctx.fillStyle = '#9C5312';
+  ctx.font = 'bold 16px system-ui, sans-serif';
+  ctx.fillText('PEMBAYARAN QRIS RESMI', width / 2, 114);
+
+  // Order & Nominal
+  ctx.fillStyle = '#6B5B53';
+  ctx.font = 'bold 20px monospace';
+  ctx.fillText(`#${options.orderNumber}`, width / 2, 158);
+
+  const formattedRp = `Rp ${Math.round(options.amount).toLocaleString('id-ID')}`;
+  ctx.fillStyle = '#C26D1F';
+  ctx.font = 'bold 38px system-ui, sans-serif';
+  ctx.fillText(formattedRp, width / 2, 208);
+
+  // Kotak putih QR
+  const boxX = 110;
+  const boxY = 240;
+  const boxSize = 420;
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(boxX, boxY, boxSize, boxSize);
+  ctx.strokeStyle = '#EAE0D2';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(boxX, boxY, boxSize, boxSize);
+
+  let qrImg: HTMLImageElement | null = null;
+  let objectUrl: string | null = null;
+
+  try {
+    if (options.svgElement) {
+      const cloned = options.svgElement.cloneNode(true) as SVGSVGElement;
+      if (!cloned.getAttribute('xmlns')) {
+        cloned.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+      }
+      cloned.setAttribute('width', '380');
+      cloned.setAttribute('height', '380');
+      const svgText = new XMLSerializer().serializeToString(cloned);
+      const blob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
+      objectUrl = URL.createObjectURL(blob);
+      qrImg = await loadImage(objectUrl);
+    } else if (options.staticImageUrl) {
+      qrImg = await loadImage(
+        options.staticImageUrl,
+        options.staticImageUrl.startsWith('data:') ? undefined : 'anonymous'
+      );
+    }
+
+    if (!qrImg) return false;
+
+    const pad = 20;
+    const maxDraw = boxSize - pad * 2;
+    const ratio = Math.min(maxDraw / Math.max(1, qrImg.width), maxDraw / Math.max(1, qrImg.height));
+    const drawW = qrImg.width * ratio;
+    const drawH = qrImg.height * ratio;
+    const drawX = boxX + (boxSize - drawW) / 2;
+    const drawY = boxY + (boxSize - drawH) / 2;
+    ctx.drawImage(qrImg, drawX, drawY, drawW, drawH);
+  } catch {
+    return false;
+  } finally {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  }
+
+  // Footer instruksi
+  ctx.fillStyle = '#4A3D36';
+  ctx.font = '18px system-ui, sans-serif';
+  ctx.fillText('Scan kode di atas lewat aplikasi e-wallet atau m-banking', width / 2, 708);
+  ctx.fillStyle = '#6B5B53';
+  ctx.font = '15px system-ui, sans-serif';
+  ctx.fillText('Kirim bukti bayar & pantau status di menu Lacak Pesanan', width / 2, 738);
+
+  const safeOrder = options.orderNumber.replace(/[^a-zA-Z0-9_-]/g, '');
+  const pngUrl = canvas.toDataURL('image/png');
+  const link = document.createElement('a');
+  link.href = pngUrl;
+  link.download = `QRIS-${safeOrder || 'BuyaNoor'}.png`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  return true;
+}
