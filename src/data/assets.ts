@@ -1,6 +1,10 @@
 import type { ProductCategory } from '../types';
+import defaultLogoAsset from '../assets/images/buyanoor_logo_1797694162698.jpg';
+
+export const DEFAULT_STORE_LOGO = defaultLogoAsset;
 
 export const BAKERY_ASSETS = {
+  logo: defaultLogoAsset,
   hero: '/src/assets/images/bakery_storefront_hero_1797673744619.jpg',
   chocoCookie: '/src/assets/images/cookie_choco_chunk_1797673744887.jpg',
   regalPudding: '/src/assets/images/pudding_regal_coklat_1797673745632.jpg',

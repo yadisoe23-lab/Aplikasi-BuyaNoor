@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   Search,
@@ -10,6 +10,7 @@ import {
   Receipt,
   CheckCircle2,
   X,
+  Landmark,
 } from 'lucide-react';
 import type {
   OrderItem,
@@ -18,15 +19,20 @@ import type {
   PublicProduct,
   ReceiptData,
   TransactionRecord,
+  UserRole,
 } from '../types';
 import { formatDateTime, formatRp } from '../lib/format';
+import { buildDynamicQris } from '../lib/qris';
 import { ProductImage } from '../components/ProductImage';
 
 interface PosViewProps {
   products: PublicProduct[];
   transactions: TransactionRecord[];
+  sessionReceipts: ReceiptData[];
+  userRole: UserRole;
   storeName: string;
   qrisImageUrl?: string;
+  qrisPayload?: string;
   onConfirmPayment: (payload: {
     customerName: string;
     items: OrderItem[];
@@ -39,8 +45,11 @@ interface PosViewProps {
 export function PosView({
   products,
   transactions,
+  sessionReceipts,
+  userRole,
   storeName,
   qrisImageUrl,
+  qrisPayload,
   onConfirmPayment,
   onOpenReceipt,
 }: PosViewProps) {
@@ -49,6 +58,7 @@ export function PosView({
   const [customerName, setCustomerName] = useState('');
   const [cart, setCart] = useState<OrderItem[]>([]);
   const [qrisOpen, setQrisOpen] = useState(false);
+  const [showStaticQris, setShowStaticQris] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const q = search.trim().toLowerCase();
@@ -60,6 +70,11 @@ export function PosView({
 
   const cartTotal = cart.reduce((s, i) => s + i.price * i.qty, 0);
   const cartCount = cart.reduce((s, i) => s + i.qty, 0);
+
+  const dynamicQrisString = useMemo(() => {
+    if (!qrisOpen || cartTotal <= 0) return null;
+    return buildDynamicQris(qrisPayload, cartTotal);
+  }, [qrisOpen, qrisPayload, cartTotal]);
 
   const addToCart = (product: PublicProduct) => {
     if (product.stock <= 0) return;
@@ -113,6 +128,7 @@ export function PosView({
         setCart([]);
         setCustomerName('');
         setQrisOpen(false);
+        setShowStaticQris(false);
         onOpenReceipt(receipt);
       }
     } finally {
@@ -232,12 +248,46 @@ export function PosView({
             </div>
           )}
 
-          {/* Riwayat Transaksi */}
+          {/* Riwayat Transaksi (Khusus Kasir: tampilkan struk sesi aktif tanpa data laba privat) */}
           <div className="bg-white border border-[#EAE0D2] rounded-2xl p-5">
             <h3 className="font-semibold text-sm text-[#231A16] mb-3">
-              Riwayat Transaksi Terakhir
+              {userRole === 'kasir' ? 'Struk Transaksi Sesi Ini' : 'Riwayat Transaksi Terakhir'}
             </h3>
-            {transactions.length === 0 ? (
+
+            {userRole === 'kasir' ? (
+              sessionReceipts.length === 0 ? (
+                <p className="text-xs text-[#6B5B53] py-4 text-center">
+                  Transaksi yang baru Anda selesaikan pada sesi ini akan muncul di sini untuk cetak ulang struk.
+                </p>
+              ) : (
+                <div className="divide-y divide-[#F3ECE1]">
+                  {sessionReceipts.map((r) => (
+                    <div key={r.orderNumber} className="py-3 flex items-center justify-between gap-3 text-xs">
+                      <div className="min-w-0">
+                        <p className="font-semibold text-[#231A16] truncate">
+                          #{r.orderNumber} · {r.customerName}
+                        </p>
+                        <p className="text-[#6B5B53] mt-0.5 tabular-nums">
+                          {r.date} · {r.paymentMethod.toUpperCase()}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <span className="font-bold text-emerald-800 tabular-nums">
+                          {formatRp(r.total)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onOpenReceipt(r)}
+                          className="px-2.5 py-1 rounded-lg border border-[#EAE0D2] hover:bg-[#F7F1E7] text-[#231A16] font-medium cursor-pointer"
+                        >
+                          Struk
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )
+            ) : transactions.length === 0 ? (
               <p className="text-xs text-[#6B5B53] py-4 text-center">
                 Belum ada transaksi yang dikonfirmasi lunas.
               </p>
@@ -372,7 +422,10 @@ export function PosView({
             <button
               type="button"
               disabled={cart.length === 0 || submitting}
-              onClick={() => setQrisOpen(true)}
+              onClick={() => {
+                setShowStaticQris(false);
+                setQrisOpen(true);
+              }}
               className="w-full py-3 px-4 rounded-xl bg-[#C26D1F] hover:bg-[#9C5312] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
             >
               <QrCode className="w-4 h-4" />
@@ -387,23 +440,33 @@ export function PosView({
                 className="py-2.5 px-3 rounded-xl border border-[#EAE0D2] hover:bg-[#F7F1E7] disabled:opacity-50 text-[#231A16] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
               >
                 <Banknote className="w-3.5 h-3.5" />
-                Bayar Tunai
+                Cash / Tunai
               </button>
               <button
                 type="button"
-                disabled={cart.length === 0}
-                onClick={openDraftReceipt}
-                className="py-2.5 px-3 rounded-xl bg-[#231A16] hover:bg-[#3A2C25] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                disabled={cart.length === 0 || submitting}
+                onClick={() => handleCheckout('transfer')}
+                className="py-2.5 px-3 rounded-xl border border-[#EAE0D2] hover:bg-[#F7F1E7] disabled:opacity-50 text-[#231A16] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
               >
-                <Receipt className="w-3.5 h-3.5" />
-                Draft Struk
+                <Landmark className="w-3.5 h-3.5" />
+                Transfer
               </button>
             </div>
+
+            <button
+              type="button"
+              disabled={cart.length === 0}
+              onClick={openDraftReceipt}
+              className="w-full py-2.5 px-3 rounded-xl bg-[#231A16] hover:bg-[#3A2C25] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <Receipt className="w-3.5 h-3.5" />
+              Draft Struk
+            </button>
           </div>
         </div>
       </div>
 
-      {/* Modal QRIS Lokal */}
+      {/* Modal QRIS Dinamis & Statis */}
       {qrisOpen && (
         <div className="fixed inset-0 z-[70] bg-[#231A16]/50 backdrop-blur-[2px] flex items-center justify-center p-4">
           <div className="bg-white border border-[#EAE0D2] rounded-2xl max-w-sm w-full p-6 text-center space-y-4 shadow-xl">
@@ -425,7 +488,9 @@ export function PosView({
 
             <div className="flex flex-col items-center gap-2 py-1">
               <div className="p-3 bg-white border border-[#EAE0D2] rounded-xl flex items-center justify-center">
-                {qrisImageUrl ? (
+                {dynamicQrisString && !showStaticQris ? (
+                  <QRCodeSVG value={dynamicQrisString} size={196} level="M" />
+                ) : qrisImageUrl ? (
                   <img
                     src={qrisImageUrl}
                     alt={`QRIS resmi ${storeName}`}
@@ -439,17 +504,34 @@ export function PosView({
                   />
                 )}
               </div>
-              {qrisImageUrl && (
+
+              {dynamicQrisString && !showStaticQris ? (
                 <span className="text-[11px] font-semibold text-emerald-800">
+                  QRIS Dinamis · Nominal otomatis terisi: {formatRp(cartTotal)}
+                </span>
+              ) : qrisImageUrl ? (
+                <span className="text-[11px] font-semibold text-amber-800">
                   QRIS Statis Merchant Aktif
                 </span>
+              ) : null}
+
+              {dynamicQrisString && qrisImageUrl && (
+                <button
+                  type="button"
+                  onClick={() => setShowStaticQris((v) => !v)}
+                  className="text-[11px] font-semibold text-[#9C5312] underline cursor-pointer"
+                >
+                  {showStaticQris ? 'Kembali ke QRIS Dinamis Otomatis' : 'Tampilkan Gambar QRIS Statis'}
+                </button>
               )}
             </div>
 
             <p className="text-xs text-[#6B5B53]">
-              {qrisImageUrl
-                ? 'Pelanggan dapat scan langsung dari GoPay, OVO, DANA, ShopeePay, atau Mobile Banking sesuai nominal di atas.'
-                : 'Kode QR lokal sementara. Unggah gambar QRIS asli merchant Anda di tab Pengaturan agar pembayaran masuk langsung ke rekening toko.'}
+              {dynamicQrisString && !showStaticQris
+                ? 'Saat pelanggan memindai kode di atas, nominal pembayaran otomatis sesuai tagihan. Cek notifikasi merchant sebelum konfirmasi lunas.'
+                : qrisImageUrl
+                  ? 'Pelanggan dapat scan dari GoPay, OVO, DANA, ShopeePay, atau Mobile Banking sesuai nominal di atas.'
+                  : 'Unggah gambar QRIS asli merchant Anda di tab Pengaturan agar pembayaran masuk langsung ke rekening toko.'}
             </p>
 
             <div className="space-y-2">

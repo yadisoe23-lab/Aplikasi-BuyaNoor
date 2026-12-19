@@ -22,9 +22,14 @@ export function ReceiptModal({
       ? 'QRIS'
       : receipt.paymentMethod === 'tunai'
         ? 'Tunai'
-        : receipt.paymentMethod === 'transfer'
-          ? 'Transfer Bank'
-          : 'COD';
+        : receipt.paymentMethod === 'cash_pickup'
+          ? 'Cash di Toko'
+          : receipt.paymentMethod === 'transfer'
+            ? 'Transfer Bank'
+            : 'COD (Lama)';
+
+  const hasShipping = typeof receipt.shippingFee === 'number' && receipt.shippingFee > 0;
+  const subtotalValue = receipt.subtotal ?? (hasShipping ? receipt.total - (receipt.shippingFee ?? 0) : receipt.total);
 
   return (
     <>
@@ -68,6 +73,19 @@ export function ReceiptModal({
                 </div>
               ))}
             </div>
+
+            {hasShipping && (
+              <div className="space-y-1 text-[11px] tabular-nums border-b border-dashed border-[#D8CBB8] pb-2">
+                <div className="flex justify-between text-[#6B5B53]">
+                  <span>Subtotal Produk</span>
+                  <span>{formatRp(subtotalValue)}</span>
+                </div>
+                <div className="flex justify-between text-[#6B5B53]">
+                  <span>Ongkos Kirim</span>
+                  <span>{formatRp(receipt.shippingFee)}</span>
+                </div>
+              </div>
+            )}
 
             <div className="flex justify-between text-sm font-bold tabular-nums">
               <span>TOTAL</span>
@@ -124,6 +142,18 @@ export function ReceiptModal({
             </div>
           ))}
         </div>
+        {hasShipping && (
+          <div className="border-b border-dashed border-black pb-1.5 mb-1.5 space-y-0.5 text-[10px]">
+            <div className="flex justify-between">
+              <span>Subtotal Produk</span>
+              <span>{formatRp(subtotalValue)}</span>
+            </div>
+            <div className="flex justify-between">
+              <span>Ongkos Kirim</span>
+              <span>{formatRp(receipt.shippingFee)}</span>
+            </div>
+          </div>
+        )}
         <div className="flex justify-between font-bold text-xs mb-1">
           <span>TOTAL</span>
           <span>{formatRp(receipt.total)}</span>

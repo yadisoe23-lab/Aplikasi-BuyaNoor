@@ -2,6 +2,23 @@ import type { Timestamp } from 'firebase/firestore';
 
 export type ProductCategory = 'Cookies' | 'Puding' | 'Hampers';
 
+export type UserRole = 'admin' | 'admin_kasir' | 'kasir';
+
+export interface TeamMember {
+  id: string; // normalized emailKey
+  name: string;
+  email: string;
+  role: 'admin_kasir' | 'kasir';
+  isActive: boolean;
+  updatedAt?: Timestamp | null;
+}
+
+export interface ShippingZone {
+  id: string;
+  name: string;
+  fee: number;
+}
+
 export interface PublicProduct {
   id: string;
   name: string;
@@ -80,8 +97,10 @@ export interface HppDraft {
 }
 
 export type OrderStatus = 'pending' | 'processing' | 'ready' | 'completed' | 'cancelled';
-export type DeliveryType = 'pickup' | 'delivery';
-export type PaymentMethod = 'qris' | 'tunai' | 'transfer' | 'cod';
+export type DeliveryType = 'pickup' | 'buyer_courier' | 'seller_delivery';
+export type LegacyDeliveryType = DeliveryType | 'delivery';
+export type OnlinePaymentMethod = 'qris' | 'transfer' | 'cash_pickup';
+export type PaymentMethod = 'qris' | 'tunai' | 'transfer' | 'cash_pickup' | 'cod';
 
 export interface OrderItem {
   productId: string;
@@ -96,12 +115,19 @@ export interface OnlineOrder {
   orderNumber: string;
   customerName: string;
   customerPhone: string;
-  deliveryType: DeliveryType;
+  deliveryType: LegacyDeliveryType;
   address: string;
   note: string;
   items: OrderItem[];
+  subtotal?: number;
+  shippingFee?: number;
+  shippingZone?: string;
+  shippingConfirmed?: boolean;
+  deliveryLat?: number;
+  deliveryLng?: number;
+  distanceKm?: number;
   total: number;
-  paymentMethod: 'qris' | 'transfer' | 'cod';
+  paymentMethod: OnlinePaymentMethod | 'cod';
   status: OrderStatus;
   stockDeducted: boolean;
   createdAt?: Timestamp | null;
@@ -152,6 +178,23 @@ export interface PublicStoreConfig {
   deliveryNote: string;
   isStoreOpen: boolean;
   qrisImageUrl?: string;
+  qrisPayload?: string;
+  bankName?: string;
+  bankAccountNumber?: string;
+  bankAccountHolder?: string;
+  storeLat?: number;
+  storeLng?: number;
+  storeAddressLabel?: string;
+  shippingBaseFee?: number;
+  shippingBaseKm?: number;
+  shippingPerKm?: number;
+  shippingMaxKm?: number;
+  shippingZones?: ShippingZone[];
+  storeLogoUrl?: string;
+  storeImageUrl?: string;
+  footerText?: string;
+  showFooterInstagram?: boolean;
+  showFooterContact?: boolean;
   updatedAt?: Timestamp | null;
 }
 
@@ -190,6 +233,8 @@ export interface ReceiptData {
   date: string;
   customerName: string;
   items: OrderItem[];
+  subtotal?: number;
+  shippingFee?: number;
   total: number;
   paymentMethod: PaymentMethod;
   statusLabel: string;

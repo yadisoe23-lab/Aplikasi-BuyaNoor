@@ -32,8 +32,11 @@ import type {
   TransactionRecord,
 } from '../types';
 import { exportCsv, formatCompactRp, formatDateTime, formatRp, toDateObj } from '../lib/format';
+import { BAKERY_ASSETS } from '../data/assets';
 
 interface DashboardViewProps {
+  storeName?: string;
+  storeImageUrl?: string;
   products: PublicProduct[];
   costs: Record<string, ProductCost>;
   bmhpItems: BmhpItem[];
@@ -61,6 +64,8 @@ const CATEGORY_COLORS: Record<string, string> = {
 };
 
 export function DashboardView({
+  storeName = 'BuyaNoor',
+  storeImageUrl,
   products,
   costs,
   bmhpItems,
@@ -151,9 +156,19 @@ export function DashboardView({
     });
   }, [transactions, period, selectedQuarter, selectedSemester, selectedYear, startYear, endYear]);
 
+  const getTxProfit = (tx: TransactionRecord): number => {
+    if (tx.estimatedProfit !== 0) return tx.estimatedProfit;
+    return Math.round(
+      (tx.items || []).reduce((sum, it) => {
+        const hpp = costs[it.productId]?.hpp ?? Math.round(it.price * 0.6);
+        return sum + (it.price - hpp) * it.qty;
+      }, 0)
+    );
+  };
+
   const metrics = useMemo(() => {
     const revenue = filteredTx.reduce((s, tx) => s + (tx.total || 0), 0);
-    const profit = filteredTx.reduce((s, tx) => s + (tx.estimatedProfit || 0), 0);
+    const profit = filteredTx.reduce((s, tx) => s + getTxProfit(tx), 0);
     const avgMargin = revenue > 0 ? Math.round((profit / revenue) * 100) : 0;
     const pendingOrders = orders.filter(
       (o) => o.status === 'pending' || o.status === 'processing' || o.status === 'ready'
@@ -215,11 +230,11 @@ export function DashboardView({
 
       const prev = bucket.get(sortKey) ?? { label, omzet: 0, laba: 0, sortKey };
       prev.omzet += tx.total || 0;
-      prev.laba += tx.estimatedProfit || 0;
+      prev.laba += getTxProfit(tx);
       bucket.set(sortKey, prev);
     });
     return Array.from(bucket.values()).sort((a, b) => a.sortKey.localeCompare(b.sortKey));
-  }, [filteredTx, period, startYear, endYear]);
+  }, [filteredTx, period, startYear, endYear, costs]);
 
   const categoryData = useMemo(() => {
     const map = new Map<string, number>([
@@ -257,7 +272,7 @@ export function DashboardView({
       tx.customerName,
       tx.paymentMethod.toUpperCase(),
       tx.total,
-      tx.estimatedProfit,
+      getTxProfit(tx),
     ]);
     const slug = periodRangeLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-');
     exportCsv(`laporan-buyanoor-${slug}.csv`, headers, rows);
@@ -270,13 +285,23 @@ export function DashboardView({
       {/* Header & Filter Bar */}
       <div className="space-y-3">
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-          <div>
-            <p className="text-xs font-medium text-[#9C5312]">
-              Ringkasan Performa Usaha · {periodRangeLabel}
-            </p>
-            <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#231A16] tracking-tight mt-0.5">
-              Dashboard &amp; KPI
-            </h2>
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="w-16 h-12 sm:w-24 sm:h-16 rounded-2xl overflow-hidden border border-[#EAE0D2] bg-white shrink-0">
+              <img
+                src={storeImageUrl || BAKERY_ASSETS.hero}
+                alt={storeName}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-[#9C5312] truncate">
+                {storeName} · {periodRangeLabel}
+              </p>
+              <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#231A16] tracking-tight mt-0.5">
+                Dashboard &amp; KPI
+              </h2>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   ShoppingBag,
@@ -9,9 +9,18 @@ import {
   MessageCircle,
   Lock,
   Search,
+  MapPin,
+  Copy,
+  Check,
+  Landmark,
+  AlertTriangle,
+  Truck,
+  Store,
+  Package,
 } from 'lucide-react';
 import type {
   DeliveryType,
+  OnlinePaymentMethod,
   OrderItem,
   ProductCategory,
   PublicProduct,
@@ -20,6 +29,14 @@ import type {
 import { formatRp, sanitizeWaPhone } from '../lib/format';
 import { BAKERY_ASSETS } from '../data/assets';
 import { ProductImage } from '../components/ProductImage';
+import { StoreLogo } from '../components/StoreLogo';
+import { DeliveryMapPicker, type PickedLocation } from '../components/DeliveryMapPicker';
+import { buildDynamicQris } from '../lib/qris';
+import {
+  buildGoogleMapsPinUrl,
+  calculateShippingFeeFromDistance,
+  DEFAULT_SHIPPING_ZONES,
+} from '../lib/shipping';
 
 interface StorefrontViewProps {
   config: PublicStoreConfig;
@@ -31,11 +48,31 @@ interface StorefrontViewProps {
     deliveryType: DeliveryType;
     address: string;
     note: string;
-    paymentMethod: 'qris' | 'transfer' | 'cod';
+    paymentMethod: OnlinePaymentMethod;
     items: OrderItem[];
+    subtotal: number;
+    shippingFee: number;
+    shippingZone: string;
+    shippingConfirmed: boolean;
+    deliveryLat?: number;
+    deliveryLng?: number;
+    distanceKm?: number;
     total: number;
   }) => Promise<{ orderNumber: string; total: number } | null>;
   onBackToAdmin: () => void;
+}
+
+interface ConfirmedState {
+  orderNumber: string;
+  subtotal: number;
+  shippingFee: number;
+  total: number;
+  paymentMethod: OnlinePaymentMethod;
+  deliveryType: DeliveryType;
+  address: string;
+  deliveryLat?: number;
+  deliveryLng?: number;
+  distanceKm?: number;
 }
 
 export function StorefrontView({
@@ -55,9 +92,51 @@ export function StorefrontView({
   const [deliveryType, setDeliveryType] = useState<DeliveryType>('pickup');
   const [address, setAddress] = useState('');
   const [note, setNote] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState<'qris' | 'transfer' | 'cod'>('qris');
+  const [paymentMethod, setPaymentMethod] = useState<OnlinePaymentMethod>('qris');
+
+  // Pengiriman peta & zona cadangan
+  const hasStoreCoords =
+    typeof config.storeLat === 'number' &&
+    typeof config.storeLng === 'number' &&
+    Number.isFinite(config.storeLat) &&
+    Number.isFinite(config.storeLng);
+  const storeCenter = useMemo(
+    () => (hasStoreCoords ? { lat: config.storeLat as number, lng: config.storeLng as number } : null),
+    [hasStoreCoords, config.storeLat, config.storeLng]
+  );
+
+  const availableZones = useMemo(
+    () =>
+      config.shippingZones && config.shippingZones.length > 0
+        ? config.shippingZones
+        : DEFAULT_SHIPPING_ZONES,
+    [config.shippingZones]
+  );
+
+  const [useZoneFallback, setUseZoneFallback] = useState(!hasStoreCoords);
+  const [pickedLoc, setPickedLoc] = useState<PickedLocation | null>(null);
+  const [routeInfo, setRouteInfo] = useState<{
+    distanceKm: number;
+    durationMin: number;
+    isFallback: boolean;
+  } | null>(null);
+  const [selectedZoneId, setSelectedZoneId] = useState<string>(availableZones[0]?.id || '');
+
+  const [showStaticQris, setShowStaticQris] = useState(false);
+  const [copiedBank, setCopiedBank] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [confirmed, setConfirmed] = useState<{ orderNumber: string; total: number; paymentMethod: 'qris' | 'transfer' | 'cod' } | null>(null);
+  const [confirmed, setConfirmed] = useState<ConfirmedState | null>(null);
+
+  useEffect(() => {
+    if (!hasStoreCoords) setUseZoneFallback(true);
+  }, [hasStoreCoords]);
+
+  useEffect(() => {
+    // Cash di Toko hanya tersedia untuk Ambil di Toko
+    if (deliveryType !== 'pickup' && paymentMethod === 'cash_pickup') {
+      setPaymentMethod('qris');
+    }
+  }, [deliveryType, paymentMethod]);
 
   const q = search.trim().toLowerCase();
   const visibleProducts = products.filter((p) => {
@@ -67,7 +146,38 @@ export function StorefrontView({
   });
 
   const cartCount = cart.reduce((s, i) => s + i.qty, 0);
-  const cartTotal = cart.reduce((s, i) => s + i.price * i.qty, 0);
+  const subtotal = cart.reduce((s, i) => s + i.price * i.qty, 0);
+
+  const selectedZone = availableZones.find((z) => z.id === selectedZoneId) || availableZones[0];
+  const mapShippingFee =
+    routeInfo && deliveryType === 'seller_delivery' && !useZoneFallback
+      ? calculateShippingFeeFromDistance(routeInfo.distanceKm, config)
+      : 0;
+
+  const isOutOfRange =
+    deliveryType === 'seller_delivery' &&
+    !useZoneFallback &&
+    routeInfo !== null &&
+    (config.shippingMaxKm ?? 0) > 0 &&
+    routeInfo.distanceKm > (config.shippingMaxKm ?? 0);
+
+  const estimatedShippingFee =
+    deliveryType === 'seller_delivery'
+      ? useZoneFallback
+        ? selectedZone?.fee ?? 0
+        : mapShippingFee
+      : 0;
+
+  const checkoutTotal = subtotal + estimatedShippingFee;
+
+  const hasBankInfo = Boolean(config.bankName && config.bankAccountNumber);
+
+  const handleRouteDistance = useCallback(
+    (info: { distanceKm: number; durationMin: number; isFallback: boolean } | null) => {
+      setRouteInfo(info);
+    },
+    []
+  );
 
   const addItem = (product: PublicProduct) => {
     if (product.stock <= 0 || !config.isStoreOpen) return;
@@ -105,48 +215,152 @@ export function StorefrontView({
     );
   };
 
+  const handleCopyBank = async () => {
+    if (!config.bankAccountNumber) return;
+    try {
+      await navigator.clipboard.writeText(config.bankAccountNumber);
+      setCopiedBank(true);
+      window.setTimeout(() => setCopiedBank(false), 2000);
+    } catch {
+      // Abaikan jika clipboard ditolak
+    }
+  };
+
   const handleCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
     if (cart.length === 0 || !customerName.trim() || !customerPhone.trim()) return;
+    if (deliveryType === 'seller_delivery' && !address.trim()) return;
+
     setSubmitting(true);
     try {
+      const shippingZoneLabel =
+        deliveryType === 'seller_delivery'
+          ? useZoneFallback
+            ? selectedZone?.name || 'Zona Manual'
+            : `Peta (${routeInfo?.distanceKm ?? 0} km)`
+          : '';
+
       const res = await onSubmitOrder({
         customerName: customerName.trim(),
         customerPhone: customerPhone.trim(),
         deliveryType,
-        address: deliveryType === 'delivery' ? address.trim() : '',
+        address: deliveryType === 'seller_delivery' ? address.trim() : '',
         note: note.trim(),
         paymentMethod,
         items: cart,
-        total: cartTotal,
+        subtotal,
+        shippingFee: estimatedShippingFee,
+        shippingZone: shippingZoneLabel,
+        shippingConfirmed: deliveryType !== 'seller_delivery',
+        ...(deliveryType === 'seller_delivery' && !useZoneFallback && pickedLoc
+          ? {
+              deliveryLat: pickedLoc.lat,
+              deliveryLng: pickedLoc.lng,
+              ...(routeInfo ? { distanceKm: routeInfo.distanceKm } : {}),
+            }
+          : {}),
+        total: checkoutTotal,
       });
+
       if (res) {
-        setConfirmed({ ...res, paymentMethod });
+        setConfirmed({
+          orderNumber: res.orderNumber,
+          subtotal,
+          shippingFee: estimatedShippingFee,
+          total: res.total,
+          paymentMethod,
+          deliveryType,
+          address: deliveryType === 'seller_delivery' ? address.trim() : '',
+          deliveryLat:
+            deliveryType === 'seller_delivery' && !useZoneFallback ? pickedLoc?.lat : undefined,
+          deliveryLng:
+            deliveryType === 'seller_delivery' && !useZoneFallback ? pickedLoc?.lng : undefined,
+          distanceKm:
+            deliveryType === 'seller_delivery' && !useZoneFallback ? routeInfo?.distanceKm : undefined,
+        });
+        setShowStaticQris(false);
         setCart([]);
         setCustomerName('');
         setCustomerPhone('');
         setAddress('');
         setNote('');
+        setPickedLoc(null);
+        setRouteInfo(null);
       }
     } finally {
       setSubmitting(false);
     }
   };
 
+  const confirmedDynamicQris = useMemo(() => {
+    if (!confirmed || confirmed.paymentMethod !== 'qris') return null;
+    return buildDynamicQris(config.qrisPayload, confirmed.total);
+  }, [confirmed, config.qrisPayload]);
+
   const adminWa = sanitizeWaPhone(config.whatsappNumber);
-  const waConfirmUrl = confirmed
-    ? `https://wa.me/${adminWa}?text=${encodeURIComponent(
-        `Halo ${config.storeName}, saya sudah memesan lewat katalog online.\nNo. Pesanan: #${confirmed.orderNumber}\nTotal: ${formatRp(confirmed.total)}\nMetode: ${confirmed.paymentMethod.toUpperCase()}`
-      )}`
-    : '';
+  const waConfirmUrl = useMemo(() => {
+    if (!confirmed || !adminWa) return '';
+    const deliveryLabel =
+      confirmed.deliveryType === 'pickup'
+        ? 'Ambil di Toko'
+        : confirmed.deliveryType === 'buyer_courier'
+          ? 'Kurir Diatur Pembeli (Pickup di Toko)'
+          : 'Antar oleh Penjual';
+    const paymentLabel =
+      confirmed.paymentMethod === 'qris'
+        ? 'QRIS'
+        : confirmed.paymentMethod === 'transfer'
+          ? 'Transfer Bank'
+          : 'Cash di Toko';
+
+    const lines = [
+      `Halo ${config.storeName}, saya sudah memesan lewat katalog online.`,
+      `No. Pesanan: #${confirmed.orderNumber}`,
+      `Pengiriman: ${deliveryLabel}`,
+    ];
+    if (confirmed.address) lines.push(`Alamat: ${confirmed.address}`);
+    if (typeof confirmed.deliveryLat === 'number' && typeof confirmed.deliveryLng === 'number') {
+      lines.push(`Titik Maps: ${buildGoogleMapsPinUrl(confirmed.deliveryLat, confirmed.deliveryLng)}`);
+    }
+    if (confirmed.shippingFee > 0) {
+      lines.push(`Subtotal Produk: ${formatRp(confirmed.subtotal)}`);
+      lines.push(
+        `Est. Ongkos Kirim${confirmed.distanceKm ? ` (${confirmed.distanceKm} km)` : ''}: ${formatRp(confirmed.shippingFee)}`
+      );
+    }
+    lines.push(`Total${confirmed.deliveryType === 'seller_delivery' ? ' Sementara' : ''}: ${formatRp(confirmed.total)}`);
+    lines.push(`Metode Bayar: ${paymentLabel}`);
+    if (confirmed.paymentMethod === 'transfer' && hasBankInfo) {
+      lines.push(
+        `Tujuan Transfer: ${config.bankName} ${config.bankAccountNumber}${config.bankAccountHolder ? ` a.n. ${config.bankAccountHolder}` : ''}`
+      );
+    }
+    if (confirmed.deliveryType === 'seller_delivery') {
+      lines.push('Mohon konfirmasi ongkir final sebelum saya bayar ya. Terima kasih!');
+    }
+    return `https://wa.me/${adminWa}?text=${encodeURIComponent(lines.join('\n'))}`;
+  }, [confirmed, adminWa, config, hasBankInfo]);
+
+  const paymentOptions: Array<{ id: OnlinePaymentMethod; label: string }> =
+    deliveryType === 'pickup'
+      ? [
+          { id: 'qris', label: 'QRIS' },
+          { id: 'transfer', label: 'Transfer Bank' },
+          { id: 'cash_pickup', label: 'Cash di Toko' },
+        ]
+      : [
+          { id: 'qris', label: 'QRIS' },
+          { id: 'transfer', label: 'Transfer Bank' },
+        ];
 
   return (
     <div className="min-h-screen bg-[#FDFBF7] text-[#231A16] flex flex-col">
-      {/* Header Top Bar Contract (3 Zona) */}
+      {/* Header Top Bar (3 Zona) */}
       <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-sm border-b border-[#EAE0D2]">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-6">
-          <a href="#top" className="font-display text-xl font-bold text-[#231A16] whitespace-nowrap shrink-0">
-            {config.storeName}
+          <a href="#top" className="inline-flex items-center gap-2.5 font-display text-xl font-bold text-[#231A16] whitespace-nowrap shrink-0">
+            <StoreLogo src={config.storeLogoUrl} alt={config.storeName} className="w-9 h-9 rounded-xl" />
+            <span>{config.storeName}</span>
           </a>
 
           <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-[#6B5B53]">
@@ -202,8 +416,8 @@ export function StorefrontView({
             <div className="lg:col-span-7">
               <div className="rounded-3xl overflow-hidden border border-[#EAE0D2] h-full min-h-[260px] lg:min-h-[380px]">
                 <img
-                  src={BAKERY_ASSETS.hero}
-                  alt="Koleksi cookies dan puding BuyaNoor"
+                  src={config.storeImageUrl || BAKERY_ASSETS.hero}
+                  alt={`Koleksi cookies dan puding ${config.storeName}`}
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
                 />
@@ -317,17 +531,38 @@ export function StorefrontView({
 
       <footer className="border-t border-[#EAE0D2] bg-white">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#6B5B53]">
-          <p>{config.storeName} · Cookies &amp; Puding Homemade</p>
+          <p className="inline-flex items-center gap-2">
+            <StoreLogo src={config.storeLogoUrl} alt={config.storeName} className="w-6 h-6 rounded-lg" />
+            <span>
+              {config.storeName}
+              {(config.footerText ?? 'Cookies & Puding Homemade').trim()
+                ? ` · ${(config.footerText ?? 'Cookies & Puding Homemade').trim()}`
+                : ''}
+            </span>
+          </p>
           <div className="flex items-center gap-4">
-            {config.instagramHandle && <span>{config.instagramHandle}</span>}
+            {(config.showFooterInstagram ?? true) && config.instagramHandle && (
+              <span>{config.instagramHandle}</span>
+            )}
+            {config.showFooterContact === true && adminWa && (
+              <a
+                href={`https://wa.me/${adminWa}`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 hover:text-[#231A16] transition-colors"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                WhatsApp
+              </a>
+            )}
             <button
               type="button"
               onClick={onBackToAdmin}
-              className="inline-flex items-center gap-1 text-[11px] text-[#9A8A81] hover:text-[#6B5B53] transition-colors cursor-pointer"
-              aria-label="Akses Admin"
+              className="p-1.5 rounded-lg text-[#9A8A81] hover:text-[#231A16] hover:bg-[#F7F1E7] transition-colors cursor-pointer"
+              aria-label="Login Admin"
+              title="Login Admin"
             >
-              <Lock className="w-3 h-3" />
-              Akses Admin
+              <Lock className="w-3.5 h-3.5" />
             </button>
           </div>
         </div>
@@ -336,7 +571,7 @@ export function StorefrontView({
       {/* Slide-over Keranjang & Checkout */}
       {drawerOpen && (
         <div className="fixed inset-0 z-[70] bg-[#231A16]/50 backdrop-blur-[2px] flex justify-end">
-          <div className="w-full max-w-md bg-white h-full flex flex-col shadow-2xl">
+          <div className="w-full max-w-lg bg-white h-full flex flex-col shadow-2xl">
             <div className="px-5 py-4 border-b border-[#EAE0D2] flex items-center justify-between">
               <h2 className="font-display text-lg font-semibold text-[#231A16]">
                 {confirmed ? 'Pesanan Diterima' : `Keranjang (${cartCount})`}
@@ -363,17 +598,31 @@ export function StorefrontView({
                   <p className="text-xs text-[#6B5B53]">Nomor Pesanan Anda</p>
                   <p className="font-mono text-xl font-bold text-[#231A16]">#{confirmed.orderNumber}</p>
                   <p className="text-sm text-[#6B5B53] pt-1">
-                    Pesanan sudah masuk ke dapur kami. Total tagihan{' '}
+                    Pesanan sudah masuk ke dapur kami. Total{' '}
+                    {confirmed.deliveryType === 'seller_delivery' ? 'sementara ' : 'tagihan '}
                     <span className="font-bold text-[#9C5312] tabular-nums">{formatRp(confirmed.total)}</span>.
                   </p>
+                  {confirmed.deliveryType === 'seller_delivery' && (
+                    <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 mt-2">
+                      Penjual akan memeriksa ongkir riil kurir sebelum Anda menyelesaikan pembayaran.
+                    </p>
+                  )}
                 </div>
 
+                {/* QRIS Dinamis / Statis */}
                 {confirmed.paymentMethod === 'qris' && (
                   <div className="bg-[#FDFBF7] border border-[#EAE0D2] rounded-2xl p-4 flex flex-col items-center gap-3">
                     <p className="text-xs font-semibold text-[#231A16]">
-                      Scan QRIS untuk Pembayaran
+                      {confirmedDynamicQris && !showStaticQris
+                        ? 'Scan QRIS Dinamis (Nominal Otomatis)'
+                        : 'Scan QRIS untuk Pembayaran'}
                     </p>
-                    {config.qrisImageUrl ? (
+
+                    {confirmedDynamicQris && !showStaticQris ? (
+                      <div className="bg-white p-3 rounded-xl border border-[#EAE0D2]">
+                        <QRCodeSVG value={confirmedDynamicQris} size={190} level="M" />
+                      </div>
+                    ) : config.qrisImageUrl ? (
                       <img
                         src={config.qrisImageUrl}
                         alt={`QRIS resmi ${config.storeName}`}
@@ -386,10 +635,57 @@ export function StorefrontView({
                         level="M"
                       />
                     )}
+
+                    {confirmedDynamicQris && config.qrisImageUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setShowStaticQris((v) => !v)}
+                        className="text-[11px] font-semibold text-[#9C5312] underline cursor-pointer"
+                      >
+                        {showStaticQris ? 'Gunakan QRIS Dinamis Otomatis' : 'Lihat Gambar QRIS Statis Asli'}
+                      </button>
+                    )}
+
                     <p className="text-[11px] text-[#6B5B53]">
-                      Pastikan nominal transfer sesuai total{' '}
-                      <span className="font-semibold text-[#231A16]">{formatRp(confirmed.total)}</span> lalu konfirmasi via WhatsApp.
+                      {confirmedDynamicQris && !showStaticQris
+                        ? `Nominal ${formatRp(confirmed.total)} otomatis terisi di aplikasi pembayaran Anda.`
+                        : `Pastikan nominal sesuai total ${formatRp(confirmed.total)} lalu konfirmasi via WhatsApp.`}
                     </p>
+                  </div>
+                )}
+
+                {/* Info Rekening Bank */}
+                {confirmed.paymentMethod === 'transfer' && (
+                  <div className="bg-[#FDFBF7] border border-[#EAE0D2] rounded-2xl p-4 text-left space-y-2">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-[#231A16]">
+                      <Landmark className="w-4 h-4 text-[#C26D1F]" />
+                      Informasi Transfer Bank
+                    </div>
+                    {hasBankInfo ? (
+                      <div className="flex items-center justify-between gap-3 bg-white border border-[#EAE0D2] rounded-xl p-3">
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-[#231A16]">{config.bankName}</p>
+                          <p className="font-mono text-sm font-bold text-[#9C5312] tabular-nums">
+                            {config.bankAccountNumber}
+                          </p>
+                          {config.bankAccountHolder && (
+                            <p className="text-[11px] text-[#6B5B53]">a.n. {config.bankAccountHolder}</p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleCopyBank}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#EAE0D2] text-[11px] font-semibold text-[#231A16] cursor-pointer shrink-0"
+                        >
+                          {copiedBank ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
+                          {copiedBank ? 'Tersalin' : 'Salin'}
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="text-xs text-[#6B5B53]">
+                        Nomor rekening akan dikirimkan penjual melalui WhatsApp setelah pesanan dikonfirmasi.
+                      </p>
+                    )}
                   </div>
                 )}
 
@@ -462,35 +758,161 @@ export function StorefrontView({
                           className="w-full rounded-xl border border-[#E2D6C5] px-3.5 py-2.5 text-sm outline-none focus:border-[#C26D1F]"
                         />
 
-                        <div className="grid grid-cols-2 gap-2">
-                          {[
-                            { id: 'pickup', label: 'Ambil di Toko' },
-                            { id: 'delivery', label: 'Antar / Kurir' },
-                          ].map((opt) => (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              onClick={() => setDeliveryType(opt.id as DeliveryType)}
-                              className={`py-2 rounded-xl text-xs font-semibold border cursor-pointer ${
-                                deliveryType === opt.id
-                                  ? 'bg-[#231A16] border-[#231A16] text-white'
-                                  : 'bg-white border-[#EAE0D2] text-[#6B5B53]'
-                              }`}
-                            >
-                              {opt.label}
-                            </button>
-                          ))}
+                        {/* 3 Opsi Pengiriman */}
+                        <div className="space-y-1.5">
+                          <p className="text-xs font-medium text-[#6B5B53]">Metode Pengambilan / Pengiriman</p>
+                          <div className="grid grid-cols-1 gap-2">
+                            {([
+                              {
+                                id: 'pickup',
+                                label: 'Ambil di Toko (Gratis)',
+                                desc: config.storeAddressLabel || 'Langsung ambil di dapur/toko kami.',
+                                icon: Store,
+                              },
+                              {
+                                id: 'seller_delivery',
+                                label: 'Antar oleh Penjual (Est. Ongkir)',
+                                desc: 'Tentukan titik peta atau zona untuk hitung ongkir otomatis.',
+                                icon: Truck,
+                              },
+                              {
+                                id: 'buyer_courier',
+                                label: 'Kurir Diatur Pembeli',
+                                desc: 'Anda pesan GoSend/Grab/ojol sendiri untuk ambil ke toko (ongkir bayar langsung ke kurir).',
+                                icon: Package,
+                              },
+                            ] as const).map((opt) => {
+                              const Icon = opt.icon;
+                              const active = deliveryType === opt.id;
+                              return (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  onClick={() => setDeliveryType(opt.id)}
+                                  className={`p-3 rounded-xl border text-left flex items-start gap-2.5 cursor-pointer transition-colors ${
+                                    active
+                                      ? 'bg-[#231A16] border-[#231A16] text-white'
+                                      : 'bg-white border-[#EAE0D2] text-[#231A16] hover:bg-[#FDFBF7]'
+                                  }`}
+                                >
+                                  <Icon className={`w-4 h-4 shrink-0 mt-0.5 ${active ? 'text-[#F5B06B]' : 'text-[#C26D1F]'}`} />
+                                  <div className="min-w-0">
+                                    <p className="text-xs font-semibold">{opt.label}</p>
+                                    <p className={`text-[11px] mt-0.5 ${active ? 'text-white/75' : 'text-[#6B5B53]'}`}>
+                                      {opt.desc}
+                                    </p>
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
 
-                        {deliveryType === 'delivery' && (
-                          <textarea
-                            required
-                            rows={2}
-                            value={address}
-                            onChange={(e) => setAddress(e.target.value)}
-                            placeholder="Alamat lengkap pengiriman *"
-                            className="w-full rounded-xl border border-[#E2D6C5] px-3.5 py-2.5 text-sm outline-none focus:border-[#C26D1F]"
-                          />
+                        {/* Input Alamat + Peta Titik Lokasi saat Antar oleh Penjual */}
+                        {deliveryType === 'seller_delivery' && (
+                          <div className="space-y-3 bg-[#FDFBF7] border border-[#EAE0D2] rounded-xl p-3.5">
+                            <textarea
+                              required
+                              rows={2}
+                              value={address}
+                              onChange={(e) => setAddress(e.target.value)}
+                              placeholder="Alamat lengkap (nama jalan, no rumah, RT/RW, patokan) *"
+                              className="w-full rounded-xl border border-[#E2D6C5] bg-white px-3.5 py-2 text-xs sm:text-sm outline-none focus:border-[#C26D1F]"
+                            />
+
+                            {hasStoreCoords && (
+                              <div className="flex items-center gap-1.5 text-[11px]">
+                                <button
+                                  type="button"
+                                  onClick={() => setUseZoneFallback(false)}
+                                  className={`px-2.5 py-1.5 rounded-lg font-semibold cursor-pointer ${
+                                    !useZoneFallback
+                                      ? 'bg-[#C26D1F] text-white'
+                                      : 'bg-white border border-[#EAE0D2] text-[#6B5B53]'
+                                  }`}
+                                >
+                                  <MapPin className="w-3 h-3 inline mr-1" />
+                                  Pin di Peta (Otomatis)
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setUseZoneFallback(true)}
+                                  className={`px-2.5 py-1.5 rounded-lg font-semibold cursor-pointer ${
+                                    useZoneFallback
+                                      ? 'bg-[#C26D1F] text-white'
+                                      : 'bg-white border border-[#EAE0D2] text-[#6B5B53]'
+                                  }`}
+                                >
+                                  Pilih Zona Manual
+                                </button>
+                              </div>
+                            )}
+
+                            {!useZoneFallback && storeCenter ? (
+                              <div className="space-y-2">
+                                <DeliveryMapPicker
+                                  mode="delivery"
+                                  storeCenter={storeCenter}
+                                  value={pickedLoc}
+                                  onChange={(loc) => {
+                                    setPickedLoc(loc);
+                                    if (loc.label && !address.trim()) {
+                                      setAddress(loc.label);
+                                    }
+                                  }}
+                                  onRouteDistance={handleRouteDistance}
+                                  heightClassName="h-56"
+                                />
+
+                                {routeInfo && (
+                                  <div className="bg-white border border-[#EAE0D2] rounded-xl p-3 text-xs space-y-1">
+                                    <div className="flex justify-between">
+                                      <span className="text-[#6B5B53]">Jarak rute {routeInfo.isFallback ? '(perkiraan)' : ''}</span>
+                                      <span className="font-semibold tabular-nums">
+                                        {routeInfo.distanceKm} km · ±{routeInfo.durationMin} mnt
+                                      </span>
+                                    </div>
+                                    <div className="flex justify-between">
+                                      <span className="text-[#6B5B53]">Estimasi Ongkos Kirim</span>
+                                      <span className="font-bold text-[#9C5312] tabular-nums">
+                                        {formatRp(mapShippingFee)}
+                                      </span>
+                                    </div>
+                                  </div>
+                                )}
+
+                                {isOutOfRange && (
+                                  <div className="flex items-start gap-2 rounded-xl bg-rose-50 border border-rose-200 p-2.5 text-[11px] text-[#9F1239]">
+                                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                                    <span>
+                                      Jarak melebihi batas antar toko ({config.shippingMaxKm} km). Anda tetap bisa lanjut untuk konfirmasi WA atau pilih <strong>Kurir Diatur Pembeli</strong>.
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="space-y-1.5">
+                                <label className="block text-[11px] font-medium text-[#6B5B53]">
+                                  Pilih Zona Estimasi Ongkir
+                                </label>
+                                <select
+                                  value={selectedZoneId}
+                                  onChange={(e) => setSelectedZoneId(e.target.value)}
+                                  className="w-full rounded-xl border border-[#E2D6C5] bg-white px-3 py-2 text-xs outline-none focus:border-[#C26D1F]"
+                                >
+                                  {availableZones.map((z) => (
+                                    <option key={z.id} value={z.id}>
+                                      {z.name} — {formatRp(z.fee)}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            )}
+
+                            <p className="text-[11px] text-[#6B5B53]">
+                              Estimasi ongkir sementara. Penjual dapat menyesuaikan ongkir riil sesuai tarif kurir sebelum Anda membayar.
+                            </p>
+                          </div>
                         )}
 
                         <input
@@ -500,19 +922,16 @@ export function StorefrontView({
                           className="w-full rounded-xl border border-[#E2D6C5] px-3.5 py-2.5 text-sm outline-none focus:border-[#C26D1F]"
                         />
 
+                        {/* Metode Pembayaran (Tanpa COD) */}
                         <div>
                           <p className="text-xs font-medium text-[#6B5B53] mb-1.5">Metode Pembayaran</p>
-                          <div className="grid grid-cols-3 gap-2">
-                            {([
-                              { id: 'qris', label: 'QRIS' },
-                              { id: 'transfer', label: 'Transfer' },
-                              { id: 'cod', label: 'COD' },
-                            ] as const).map((m) => (
+                          <div className={`grid gap-2 ${paymentOptions.length === 3 ? 'grid-cols-3' : 'grid-cols-2'}`}>
+                            {paymentOptions.map((m) => (
                               <button
                                 key={m.id}
                                 type="button"
                                 onClick={() => setPaymentMethod(m.id)}
-                                className={`py-2 rounded-xl text-xs font-semibold border cursor-pointer ${
+                                className={`py-2 px-2 rounded-xl text-xs font-semibold border cursor-pointer ${
                                   paymentMethod === m.id
                                     ? 'bg-[#C26D1F] border-[#C26D1F] text-white'
                                     : 'bg-white border-[#EAE0D2] text-[#6B5B53]'
@@ -522,6 +941,25 @@ export function StorefrontView({
                               </button>
                             ))}
                           </div>
+
+                          {paymentMethod === 'transfer' && hasBankInfo && (
+                            <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] px-3 py-2 text-[11px]">
+                              <div className="min-w-0">
+                                <span className="font-semibold text-[#231A16]">{config.bankName}</span>{' '}
+                                <span className="font-mono font-bold text-[#9C5312]">{config.bankAccountNumber}</span>
+                                {config.bankAccountHolder && (
+                                  <span className="block text-[#6B5B53]">a.n. {config.bankAccountHolder}</span>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={handleCopyBank}
+                                className="px-2 py-1 rounded-lg bg-white border border-[#EAE0D2] font-semibold cursor-pointer shrink-0"
+                              >
+                                {copiedBank ? 'Tersalin' : 'Salin'}
+                              </button>
+                            </div>
+                          )}
                         </div>
                       </div>
                     </>
@@ -529,10 +967,24 @@ export function StorefrontView({
                 </div>
 
                 {cart.length > 0 && (
-                  <div className="p-5 border-t border-[#EAE0D2] space-y-3 bg-[#FDFBF7]">
+                  <div className="p-5 border-t border-[#EAE0D2] space-y-2.5 bg-[#FDFBF7]">
+                    {deliveryType === 'seller_delivery' && (
+                      <div className="space-y-1 text-xs tabular-nums">
+                        <div className="flex justify-between text-[#6B5B53]">
+                          <span>Subtotal Produk</span>
+                          <span>{formatRp(subtotal)}</span>
+                        </div>
+                        <div className="flex justify-between text-[#6B5B53]">
+                          <span>Est. Ongkos Kirim</span>
+                          <span>{estimatedShippingFee > 0 ? formatRp(estimatedShippingFee) : 'Konfirmasi WA'}</span>
+                        </div>
+                      </div>
+                    )}
                     <div className="flex items-baseline justify-between">
-                      <span className="text-sm text-[#6B5B53]">Total Pesanan</span>
-                      <span className="text-xl font-bold text-[#9C5312] tabular-nums">{formatRp(cartTotal)}</span>
+                      <span className="text-sm text-[#6B5B53]">
+                        {deliveryType === 'seller_delivery' ? 'Total Sementara' : 'Total Pesanan'}
+                      </span>
+                      <span className="text-xl font-bold text-[#9C5312] tabular-nums">{formatRp(checkoutTotal)}</span>
                     </div>
                     <button
                       type="submit"

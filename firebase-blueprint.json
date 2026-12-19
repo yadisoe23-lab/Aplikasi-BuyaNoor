@@ -1,5 +1,18 @@
 {
   "entities": {
+    "TeamMember": {
+      "title": "TeamMember",
+      "description": "Anggota tim toko dengan hak akses Admin Kasir atau Kasir berbasis email Google.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "email": { "type": "string", "minLength": 5, "maxLength": 150 },
+        "role": { "type": "string", "enum": ["admin_kasir", "kasir"] },
+        "isActive": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "email", "role", "isActive", "updatedAt"]
+    },
     "PublicProduct": {
       "title": "PublicProduct",
       "description": "Produk jadi yang dapat dilihat pelanggan pada Katalog Online Publik (tanpa modal HPP/margin privat).",
@@ -20,7 +33,7 @@
     },
     "ProductCost": {
       "title": "ProductCost",
-      "description": "Data privat pemilik berisi modal HPP, target margin, dan hasil batch terakhir.",
+      "description": "Data privat pemilik/admin kasir berisi modal HPP, target margin, dan hasil batch terakhir.",
       "type": "object",
       "properties": {
         "productId": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -33,7 +46,7 @@
     },
     "BmhpItem": {
       "title": "BmhpItem",
-      "description": "Stok BMHP (Bahan Baku & Kemasan Habis Pakai) milik pemilik toko.",
+      "description": "Stok BMHP (Bahan Baku & Kemasan Habis Pakai) milik pemilik/admin kasir.",
       "type": "object",
       "properties": {
         "name": { "type": "string", "minLength": 1, "maxLength": 120 },
@@ -82,18 +95,25 @@
     },
     "OnlineOrder": {
       "title": "OnlineOrder",
-      "description": "Pesanan online yang masuk dari Katalog Online Publik (berisi PII pelanggan, hanya dapat dibaca pemilik).",
+      "description": "Pesanan online yang masuk dari Katalog Online Publik (berisi PII pelanggan, hanya dapat dibaca staf berizin).",
       "type": "object",
       "properties": {
         "orderNumber": { "type": "string", "minLength": 3, "maxLength": 40 },
         "customerName": { "type": "string", "minLength": 1, "maxLength": 100 },
         "customerPhone": { "type": "string", "minLength": 6, "maxLength": 30 },
-        "deliveryType": { "type": "string", "enum": ["pickup", "delivery"] },
+        "deliveryType": { "type": "string", "enum": ["pickup", "buyer_courier", "seller_delivery", "delivery"] },
         "address": { "type": "string", "maxLength": 300 },
         "note": { "type": "string", "maxLength": 300 },
         "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "shippingFee": { "type": "number" },
+        "shippingZone": { "type": "string", "maxLength": 100 },
+        "shippingConfirmed": { "type": "boolean" },
+        "deliveryLat": { "type": "number" },
+        "deliveryLng": { "type": "number" },
+        "distanceKm": { "type": "number" },
         "total": { "type": "number" },
-        "paymentMethod": { "type": "string", "enum": ["qris", "transfer", "cod"] },
+        "paymentMethod": { "type": "string", "enum": ["qris", "transfer", "cash_pickup", "cod"] },
         "status": { "type": "string", "enum": ["pending", "processing", "ready", "completed", "cancelled"] },
         "stockDeducted": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -112,14 +132,14 @@
         "items": { "type": "array" },
         "total": { "type": "number" },
         "estimatedProfit": { "type": "number" },
-        "paymentMethod": { "type": "string", "enum": ["qris", "tunai", "transfer", "cod"] },
+        "paymentMethod": { "type": "string", "enum": ["qris", "tunai", "transfer", "cash_pickup", "cod"] },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["orderNumber", "source", "customerName", "items", "total", "estimatedProfit", "paymentMethod", "createdAt"]
     },
     "NotificationItem": {
       "title": "NotificationItem",
-      "description": "Notifikasi real-time pemilik untuk pesanan online baru dan peringatan stok produk/BMHP.",
+      "description": "Notifikasi real-time staf untuk pesanan online baru dan peringatan stok produk/BMHP.",
       "type": "object",
       "properties": {
         "type": { "type": "string", "enum": ["online_order", "product_low", "product_out", "bmhp_low", "bmhp_out"] },
@@ -134,7 +154,7 @@
     },
     "PublicStoreConfig": {
       "title": "PublicStoreConfig",
-      "description": "Informasi toko yang tampil pada halaman Katalog Online Publik.",
+      "description": "Informasi toko yang tampil pada halaman Katalog Online Publik, termasuk rekening bank, QRIS, lokasi toko, dan tarif ongkir.",
       "type": "object",
       "properties": {
         "storeName": { "type": "string", "minLength": 1, "maxLength": 80 },
@@ -144,6 +164,23 @@
         "deliveryNote": { "type": "string", "maxLength": 240 },
         "isStoreOpen": { "type": "boolean" },
         "qrisImageUrl": { "type": "string", "maxLength": 250000 },
+        "qrisPayload": { "type": "string", "maxLength": 1000 },
+        "bankName": { "type": "string", "maxLength": 60 },
+        "bankAccountNumber": { "type": "string", "maxLength": 40 },
+        "bankAccountHolder": { "type": "string", "maxLength": 100 },
+        "storeLat": { "type": "number" },
+        "storeLng": { "type": "number" },
+        "storeAddressLabel": { "type": "string", "maxLength": 240 },
+        "shippingBaseFee": { "type": "number" },
+        "shippingBaseKm": { "type": "number" },
+        "shippingPerKm": { "type": "number" },
+        "shippingMaxKm": { "type": "number" },
+        "shippingZones": { "type": "array" },
+        "storeLogoUrl": { "type": "string", "maxLength": 150000 },
+        "storeImageUrl": { "type": "string", "maxLength": 480000 },
+        "footerText": { "type": "string", "maxLength": 140 },
+        "showFooterInstagram": { "type": "boolean" },
+        "showFooterContact": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["storeName", "whatsappNumber", "instagramHandle", "promoText", "deliveryNote", "isStoreOpen", "updatedAt"]
@@ -168,37 +205,41 @@
       "schema": { "$ref": "#/entities/PrivateSettings" },
       "description": "Daftar UID admin tambahan yang dapat mengakses panel pemilik."
     },
+    "/teamMembers/{emailKey}": {
+      "schema": { "$ref": "#/entities/TeamMember" },
+      "description": "Daftar anggota tim (Admin Kasir dan Kasir) dengan lookup berbasis email Google."
+    },
     "/publicProducts/{productId}": {
       "schema": { "$ref": "#/entities/PublicProduct" },
       "description": "Katalog produk jadi (dapat dibaca publik jika isPublished == true)."
     },
     "/productCosts/{productId}": {
       "schema": { "$ref": "#/entities/ProductCost" },
-      "description": "Data HPP dan target margin (privat pemilik)."
+      "description": "Data HPP dan target margin (privat Admin & Admin Kasir)."
     },
     "/bmhpItems/{bmhpId}": {
       "schema": { "$ref": "#/entities/BmhpItem" },
-      "description": "Inventaris BMHP bahan baku dan kemasan (privat pemilik)."
+      "description": "Inventaris BMHP bahan baku dan kemasan (privat Admin & Admin Kasir)."
     },
     "/bmhpMovements/{movementId}": {
       "schema": { "$ref": "#/entities/BmhpMovement" },
-      "description": "Riwayat pergerakan stok BMHP (privat pemilik)."
+      "description": "Riwayat pergerakan stok BMHP (privat Admin & Admin Kasir)."
     },
     "/hppDrafts/{draftId}": {
       "schema": { "$ref": "#/entities/HppDraft" },
-      "description": "Draf kalkulator HPP tersimpan (privat pemilik)."
+      "description": "Draf kalkulator HPP tersimpan (privat Admin & Admin Kasir)."
     },
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/OnlineOrder" },
-      "description": "Antrean pesanan online masuk (create oleh pelanggan publik, baca/kelola khusus pemilik)."
+      "description": "Antrean pesanan online masuk (create oleh pelanggan publik, baca/kelola oleh staf berizin)."
     },
     "/transactions/{txId}": {
       "schema": { "$ref": "#/entities/Transaction" },
-      "description": "Riwayat transaksi lunas POS dan pesanan online (privat pemilik)."
+      "description": "Riwayat transaksi lunas POS dan pesanan online (baca khusus Admin & Admin Kasir)."
     },
     "/notifications/{notifId}": {
       "schema": { "$ref": "#/entities/NotificationItem" },
-      "description": "Notifikasi real-time pemilik untuk pesanan online dan stok menipis/habis."
+      "description": "Notifikasi real-time staf untuk pesanan online dan stok menipis/habis."
     },
     "/publicStoreConfig/{configId}": {
       "schema": { "$ref": "#/entities/PublicStoreConfig" },

@@ -36,6 +36,7 @@ import {
 import {
   auth,
   db,
+  getResolvedAuthInfo,
   googleProvider,
   handleFirestoreError,
   OperationType,
@@ -44,6 +45,7 @@ import {
 } from './lib/firebase';
 import { seedInitialStoreData } from './lib/seed';
 import { formatRp, playSoftChime, slugId } from './lib/format';
+import { DEFAULT_SHIPPING_ZONES, emailToKey } from './lib/shipping';
 import { BAKERY_ASSETS, getDefaultImageByCategory } from './data/assets';
 import type {
   AdminTab,
@@ -57,6 +59,7 @@ import type {
   NotificationItem,
   NotificationTargetTab,
   OnlineOrder,
+  OnlinePaymentMethod,
   OrderItem,
   OrderStatus,
   PaymentMethod,
@@ -67,11 +70,14 @@ import type {
   PublicStoreConfig,
   ReceiptData,
   StockSubTab,
+  TeamMember,
   TransactionRecord,
+  UserRole,
 } from './types';
 import { useToast } from './components/ToastProvider';
 import { NotificationBell } from './components/NotificationBell';
 import { ReceiptModal } from './components/ReceiptModal';
+import { StoreLogo } from './components/StoreLogo';
 import { DashboardView } from './views/DashboardView';
 import { HppCalculatorView } from './views/HppCalculatorView';
 import { InventoryView } from './views/InventoryView';
@@ -86,9 +92,24 @@ const DEFAULT_PUBLIC_CONFIG: PublicStoreConfig = {
   whatsappNumber: '6281234567890',
   instagramHandle: '@buyanoor',
   promoText: 'Fresh from oven setiap hari · Ready Stock & Open PO',
-  deliveryNote: 'Ambil di toko atau kirim instan/kurir lokal area kota.',
+  deliveryNote: 'Ambil di toko, kurir pembeli, atau antar langsung oleh penjual.',
   isStoreOpen: true,
   qrisImageUrl: '',
+  qrisPayload: '',
+  bankName: '',
+  bankAccountNumber: '',
+  bankAccountHolder: '',
+  storeAddressLabel: '',
+  shippingBaseFee: 8000,
+  shippingBaseKm: 2,
+  shippingPerKm: 3000,
+  shippingMaxKm: 20,
+  shippingZones: DEFAULT_SHIPPING_ZONES,
+  storeLogoUrl: '',
+  storeImageUrl: '',
+  footerText: 'Cookies & Puding Homemade',
+  showFooterInstagram: true,
+  showFooterContact: false,
 };
 
 const DEFAULT_PRIVATE_SETTINGS: PrivateSettings = {
@@ -97,6 +118,12 @@ const DEFAULT_PRIVATE_SETTINGS: PrivateSettings = {
   seededDemo: false,
   sheetsWebhookUrl: '',
   sheetsAutoSync: false,
+};
+
+const ROLE_LABEL: Record<UserRole, string> = {
+  admin: 'Admin (Pemilik)',
+  admin_kasir: 'Admin Kasir',
+  kasir: 'Kasir',
 };
 
 export default function App() {
@@ -108,10 +135,15 @@ export default function App() {
     return params.get('store') === '1' ? 'storefront' : 'admin';
   });
 
-  // Auth state
+  // Google Maps Demo Key quota banner state
+  const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
+
+  // Auth & RBAC state
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
-  const [isOwnerUser, setIsOwnerUser] = useState(false);
+  const [resolvedEmail, setResolvedEmail] = useState('');
+  const [authErrorMsg, setAuthErrorMsg] = useState('');
+  const [userRole, setUserRole] = useState<UserRole | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
 
   // Navigation
@@ -123,6 +155,7 @@ export default function App() {
     price: number;
   } | null>(null);
   const [activeReceipt, setActiveReceipt] = useState<ReceiptData | null>(null);
+  const [sessionReceipts, setSessionReceipts] = useState<ReceiptData[]>([]);
   const [seeding, setSeeding] = useState(false);
 
   // Public storefront state
@@ -130,7 +163,7 @@ export default function App() {
   const [publicProducts, setPublicProducts] = useState<PublicProduct[]>([]);
   const [publicLoading, setPublicLoading] = useState(true);
 
-  // Owner state
+  // Role-gated state
   const [products, setProducts] = useState<PublicProduct[]>([]);
   const [costs, setCosts] = useState<Record<string, ProductCost>>({});
   const [bmhpItems, setBmhpItems] = useState<BmhpItem[]>([]);
@@ -140,36 +173,98 @@ export default function App() {
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [hppDraft, setHppDraft] = useState<HppDraft | null>(null);
   const [privateSettings, setPrivateSettings] = useState<PrivateSettings>(DEFAULT_PRIVATE_SETTINGS);
+  const [teamMembers, setTeamMembers] = useState<TeamMember[]>([]);
 
   const initialOrdersLoadedRef = useRef(false);
   const knownPendingIdsRef = useRef<Set<string>>(new Set());
 
-  // Startup connection check & Auth listener
+  const isAdmin = userRole === 'admin';
+  const isAdminKasir = userRole === 'admin' || userRole === 'admin_kasir';
+  const isStaff = userRole !== null;
+
+  // Listen to global Maps quota-exceeded event
+  useEffect(() => {
+    const handler = () => setMapsQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', handler);
+    return () => window.removeEventListener('gmp-quota-exceeded', handler);
+  }, []);
+
+  // Startup connection check & Auth + Role lookup
   useEffect(() => {
     void testConnection();
     const unsub = onAuthStateChanged(auth, async (u) => {
       setUser(u);
-      if (!u || !u.emailVerified) {
-        setIsOwnerUser(false);
+      setAuthErrorMsg('');
+      if (!u) {
+        setResolvedEmail('');
+        setUserRole(null);
         setAuthReady(true);
         return;
       }
-      if (u.email === OWNER_EMAIL) {
-        setIsOwnerUser(true);
+
+      const info = await getResolvedAuthInfo(u);
+      setResolvedEmail(info.email);
+
+      if (!info.email || !info.isVerified) {
+        setUserRole(null);
+        setAuthErrorMsg(
+          !info.email
+            ? 'missing_email'
+            : 'unverified_email'
+        );
         setAuthReady(true);
         return;
       }
+
+      if (info.email === OWNER_EMAIL.toLowerCase()) {
+        setUserRole('admin');
+        setAuthReady(true);
+        return;
+      }
+
       try {
         const adminDoc = await getDoc(doc(db, 'admins', u.uid));
-        setIsOwnerUser(adminDoc.exists());
-      } catch {
-        setIsOwnerUser(false);
+        if (adminDoc.exists()) {
+          setUserRole('admin');
+          setAuthReady(true);
+          return;
+        }
+        const key = emailToKey(info.email);
+        const memberDoc = await getDoc(doc(db, 'teamMembers', key));
+        if (memberDoc.exists()) {
+          const d = memberDoc.data() as Omit<TeamMember, 'id'>;
+          if (d.isActive && (d.role === 'admin_kasir' || d.role === 'kasir')) {
+            setUserRole(d.role);
+            if (d.role === 'kasir') {
+              setActiveTab('pos');
+            }
+            setAuthReady(true);
+            return;
+          }
+          if (!d.isActive) {
+            setAuthErrorMsg('inactive_member');
+          }
+        }
+        setUserRole(null);
+      } catch (err) {
+        console.error('Gagal memeriksa peran tim:', err);
+        setAuthErrorMsg('lookup_failed');
+        setUserRole(null);
       } finally {
         setAuthReady(true);
       }
     });
     return unsub;
   }, []);
+
+  // Keep activeTab strictly within allowed tabs for the current role
+  useEffect(() => {
+    if (userRole === 'kasir' && activeTab !== 'pos' && activeTab !== 'orders') {
+      setActiveTab('pos');
+    } else if (userRole === 'admin_kasir' && activeTab === 'settings') {
+      setActiveTab('dashboard');
+    }
+  }, [userRole, activeTab]);
 
   // Public store config (always readable)
   useEffect(() => {
@@ -186,6 +281,26 @@ export default function App() {
             deliveryNote: d.deliveryNote || DEFAULT_PUBLIC_CONFIG.deliveryNote,
             isStoreOpen: d.isStoreOpen ?? true,
             qrisImageUrl: d.qrisImageUrl || '',
+            qrisPayload: d.qrisPayload || '',
+            bankName: d.bankName || '',
+            bankAccountNumber: d.bankAccountNumber || '',
+            bankAccountHolder: d.bankAccountHolder || '',
+            storeLat: typeof d.storeLat === 'number' ? d.storeLat : undefined,
+            storeLng: typeof d.storeLng === 'number' ? d.storeLng : undefined,
+            storeAddressLabel: d.storeAddressLabel || '',
+            shippingBaseFee: d.shippingBaseFee ?? DEFAULT_PUBLIC_CONFIG.shippingBaseFee,
+            shippingBaseKm: d.shippingBaseKm ?? DEFAULT_PUBLIC_CONFIG.shippingBaseKm,
+            shippingPerKm: d.shippingPerKm ?? DEFAULT_PUBLIC_CONFIG.shippingPerKm,
+            shippingMaxKm: d.shippingMaxKm ?? DEFAULT_PUBLIC_CONFIG.shippingMaxKm,
+            shippingZones:
+              Array.isArray(d.shippingZones) && d.shippingZones.length > 0
+                ? d.shippingZones
+                : DEFAULT_SHIPPING_ZONES,
+            storeLogoUrl: d.storeLogoUrl || '',
+            storeImageUrl: d.storeImageUrl || '',
+            footerText: typeof d.footerText === 'string' ? d.footerText : DEFAULT_PUBLIC_CONFIG.footerText,
+            showFooterInstagram: d.showFooterInstagram ?? true,
+            showFooterContact: d.showFooterContact ?? false,
             updatedAt: d.updatedAt ?? null,
           });
         }
@@ -227,9 +342,9 @@ export default function App() {
     return unsub;
   }, []);
 
-  // Owner real-time listeners (strictly gated on authReady && isOwnerUser)
+  // Staff real-time listeners (publicProducts, orders, notifications)
   useEffect(() => {
-    if (!authReady || !isOwnerUser) return;
+    if (!authReady || !isStaff) return;
 
     const unsubs: Array<() => void> = [];
 
@@ -246,6 +361,66 @@ export default function App() {
         (err) => handleFirestoreError(err, OperationType.LIST, 'publicProducts')
       )
     );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(50)),
+        (snap) => {
+          const list = snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<OnlineOrder, 'id'>),
+          }));
+          setOrders(list);
+
+          const pendingIds = new Set(list.filter((o) => o.status === 'pending').map((o) => o.id));
+          if (initialOrdersLoadedRef.current) {
+            for (const o of list) {
+              if (o.status === 'pending' && !knownPendingIdsRef.current.has(o.id)) {
+                showToast(`Pesanan online baru #${o.orderNumber} dari ${o.customerName}!`, 'info');
+                if (privateSettings.soundEnabled) playSoftChime();
+                break;
+              }
+            }
+          }
+          knownPendingIdsRef.current = pendingIds;
+          initialOrdersLoadedRef.current = true;
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'orders')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(50)),
+        (snap) => {
+          setNotifications(
+            snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<NotificationItem, 'id'>),
+            }))
+          );
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'notifications')
+      )
+    );
+
+    return () => {
+      unsubs.forEach((fn) => fn());
+    };
+  }, [authReady, isStaff, privateSettings.soundEnabled, showToast]);
+
+  // Admin & Admin Kasir listeners (strictly blocked from Kasir)
+  useEffect(() => {
+    if (!authReady || !isAdminKasir) {
+      setCosts({});
+      setBmhpItems([]);
+      setBmhpMovements([]);
+      setTransactions([]);
+      setHppDraft(null);
+      return;
+    }
+
+    const unsubs: Array<() => void> = [];
 
     unsubs.push(
       onSnapshot(
@@ -292,33 +467,6 @@ export default function App() {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(50)),
-        (snap) => {
-          const list = snap.docs.map((d) => ({
-            id: d.id,
-            ...(d.data() as Omit<OnlineOrder, 'id'>),
-          }));
-          setOrders(list);
-
-          const pendingIds = new Set(list.filter((o) => o.status === 'pending').map((o) => o.id));
-          if (initialOrdersLoadedRef.current) {
-            for (const o of list) {
-              if (o.status === 'pending' && !knownPendingIdsRef.current.has(o.id)) {
-                showToast(`Pesanan online baru #${o.orderNumber} dari ${o.customerName}!`, 'info');
-                if (privateSettings.soundEnabled) playSoftChime();
-                break;
-              }
-            }
-          }
-          knownPendingIdsRef.current = pendingIds;
-          initialOrdersLoadedRef.current = true;
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'orders')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
         query(collection(db, 'transactions'), orderBy('createdAt', 'desc'), limit(100)),
         (snap) => {
           setTransactions(
@@ -329,21 +477,6 @@ export default function App() {
           );
         },
         (err) => handleFirestoreError(err, OperationType.LIST, 'transactions')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(50)),
-        (snap) => {
-          setNotifications(
-            snap.docs.map((d) => ({
-              id: d.id,
-              ...(d.data() as Omit<NotificationItem, 'id'>),
-            }))
-          );
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'notifications')
       )
     );
 
@@ -360,6 +493,20 @@ export default function App() {
         }
       )
     );
+
+    return () => {
+      unsubs.forEach((fn) => fn());
+    };
+  }, [authReady, isAdminKasir]);
+
+  // Admin-only listeners (privateSettings & teamMembers)
+  useEffect(() => {
+    if (!authReady || !isAdmin) {
+      setTeamMembers([]);
+      return;
+    }
+
+    const unsubs: Array<() => void> = [];
 
     unsubs.push(
       onSnapshot(
@@ -383,10 +530,24 @@ export default function App() {
       )
     );
 
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'teamMembers'), limit(50)),
+        (snap) => {
+          const list = snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<TeamMember, 'id'>),
+          }));
+          setTeamMembers(list.sort((a, b) => a.name.localeCompare(b.name)));
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'teamMembers')
+      )
+    );
+
     return () => {
       unsubs.forEach((fn) => fn());
     };
-  }, [authReady, isOwnerUser, privateSettings.soundEnabled, showToast]);
+  }, [authReady, isAdmin]);
 
   const switchMode = (mode: 'admin' | 'storefront') => {
     setViewMode(mode);
@@ -414,7 +575,8 @@ export default function App() {
 
   const handleSignOut = async () => {
     await signOut(auth);
-    showToast('Anda telah keluar dari panel pemilik.', 'info');
+    setSessionReceipts([]);
+    showToast('Anda telah keluar dari panel toko.', 'info');
   };
 
   const pushStockNotification = useCallback(
@@ -478,6 +640,7 @@ export default function App() {
 
   const handleNotifNavigate = (tab: NotificationTargetTab) => {
     if (tab === 'orders') setActiveTab('orders');
+    else if (userRole === 'kasir') setActiveTab('pos');
     else if (tab === 'stock-products') {
       setActiveTab('stock');
       setStockSubTab('products');
@@ -486,6 +649,37 @@ export default function App() {
       setStockSubTab('bmhp');
     } else {
       setActiveTab('dashboard');
+    }
+  };
+
+  // Handlers: Team RBAC (Admin only)
+  const handleSaveTeamMember = async (payload: {
+    name: string;
+    email: string;
+    role: 'admin_kasir' | 'kasir';
+    isActive: boolean;
+  }) => {
+    const memberId = emailToKey(payload.email);
+    try {
+      await setDoc(doc(db, 'teamMembers', memberId), {
+        name: payload.name,
+        email: payload.email.trim().toLowerCase(),
+        role: payload.role,
+        isActive: payload.isActive,
+        updatedAt: serverTimestamp(),
+      });
+      showToast(`Akses tim untuk "${payload.name}" berhasil disimpan.`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `teamMembers/${memberId}`);
+    }
+  };
+
+  const handleDeleteTeamMember = async (memberId: string) => {
+    try {
+      await deleteDoc(doc(db, 'teamMembers', memberId));
+      showToast('Anggota tim dihapus. Akses langsung dicabut.', 'info');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `teamMembers/${memberId}`);
     }
   };
 
@@ -550,13 +744,13 @@ export default function App() {
         const usedRows = [...payload.ingredients, ...payload.packing].filter(
           (r) => r.bmhpId && (r.qtyAmount ?? 0) > 0
         );
-        const aggregated = new Map<string, number>();
+        const aggregated: Record<string, number> = {};
         for (const r of usedRows) {
           const id = r.bmhpId as string;
-          aggregated.set(id, (aggregated.get(id) ?? 0) + (r.qtyAmount ?? 0));
+          aggregated[id] = (aggregated[id] ?? 0) + (r.qtyAmount ?? 0);
         }
 
-        for (const [bmhpId, used] of aggregated.entries()) {
+        for (const [bmhpId, used] of Object.entries(aggregated)) {
           const bmhp = bmhpItems.find((b) => b.id === bmhpId);
           if (!bmhp) continue;
           const remaining = Math.max(0, bmhp.stock - used);
@@ -788,14 +982,14 @@ export default function App() {
     }
   };
 
-  // Handlers: POS Payment
+  // Handlers: POS Payment (works for Admin, Admin Kasir, and Kasir)
   const handleConfirmPosPayment = async (payload: {
     customerName: string;
     items: OrderItem[];
     total: number;
     paymentMethod: PaymentMethod;
   }): Promise<ReceiptData | null> => {
-    const orderNumber = `MK-POS-${String(Date.now()).slice(-6)}`;
+    const orderNumber = `BN-POS-${String(Date.now()).slice(-6)}`;
     const txId = slugId('tx');
     try {
       let estProfit = 0;
@@ -812,19 +1006,14 @@ export default function App() {
           const data = snap.data() as Omit<PublicProduct, 'id'>;
           const nextStock = Math.max(0, (data.stock || 0) - item.qty);
           const nextSold = (data.sold || 0) + item.qty;
-          const hpp = costs[item.productId]?.hpp ?? Math.round(item.price * 0.6);
-          estProfit += (item.price - hpp) * item.qty;
+          if (isAdminKasir) {
+            const hpp = costs[item.productId]?.hpp ?? Math.round(item.price * 0.6);
+            estProfit += (item.price - hpp) * item.qty;
+          }
 
           tx.update(doc(db, 'publicProducts', item.productId), {
-            name: data.name,
-            category: data.category,
-            price: data.price,
             stock: nextStock,
             sold: nextSold,
-            lowStockThreshold: data.lowStockThreshold,
-            isPublished: data.isPublished,
-            description: data.description,
-            imageUrl: data.imageUrl,
             updatedAt: serverTimestamp(),
           });
 
@@ -839,7 +1028,8 @@ export default function App() {
           customerName: payload.customerName,
           items: payload.items,
           total: payload.total,
-          estimatedProfit: Math.round(estProfit),
+          // Kasir tidak memiliki akses HPP -> simpan 0 agar DashboardView menghitung akurat dari productCosts
+          estimatedProfit: isAdminKasir ? Math.round(estProfit) : 0,
           paymentMethod: payload.paymentMethod,
           createdAt: serverTimestamp(),
         });
@@ -855,18 +1045,19 @@ export default function App() {
         });
       }
 
-      void syncTransactionToSheets({
-        orderNumber,
-        source: 'POS',
-        customerName: payload.customerName,
-        items: payload.items,
-        paymentMethod: payload.paymentMethod,
-        total: payload.total,
-        estimatedProfit: Math.round(estProfit),
-      });
+      if (isAdmin) {
+        void syncTransactionToSheets({
+          orderNumber,
+          source: 'POS',
+          customerName: payload.customerName,
+          items: payload.items,
+          paymentMethod: payload.paymentMethod,
+          total: payload.total,
+          estimatedProfit: Math.round(estProfit),
+        });
+      }
 
-      showToast(`Transaksi #${orderNumber} lunas! Stok otomatis terpotong.`);
-      return {
+      const receipt: ReceiptData = {
         orderNumber,
         date: new Date().toLocaleString('id-ID'),
         customerName: payload.customerName,
@@ -876,6 +1067,9 @@ export default function App() {
         statusLabel: 'LUNAS',
         source: 'pos',
       };
+      setSessionReceipts((prev) => [receipt, ...prev].slice(0, 15));
+      showToast(`Transaksi #${orderNumber} lunas! Stok otomatis terpotong.`);
+      return receipt;
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'transactions');
       return null;
@@ -921,23 +1115,30 @@ export default function App() {
     }
   };
 
-  // Handlers: Public Online Order Submission
+  // Handlers: Public Online Order Submission (Non-COD + Map Pin + Shipping Breakdown)
   const handleSubmitOnlineOrder = async (payload: {
     customerName: string;
     customerPhone: string;
     deliveryType: DeliveryType;
     address: string;
     note: string;
-    paymentMethod: 'qris' | 'transfer' | 'cod';
+    paymentMethod: OnlinePaymentMethod;
     items: OrderItem[];
+    subtotal: number;
+    shippingFee: number;
+    shippingZone: string;
+    shippingConfirmed: boolean;
+    deliveryLat?: number;
+    deliveryLng?: number;
+    distanceKm?: number;
     total: number;
   }): Promise<{ orderNumber: string; total: number } | null> => {
     const orderId = slugId('ord');
     const notifId = slugId('notif');
-    const orderNumber = `MK-ONL-${String(Date.now()).slice(-6)}`;
+    const orderNumber = `BN-ONL-${String(Date.now()).slice(-6)}`;
     try {
       const batch = writeBatch(db);
-      batch.set(doc(db, 'orders', orderId), {
+      const orderDoc: Record<string, unknown> = {
         orderNumber,
         customerName: payload.customerName,
         customerPhone: payload.customerPhone,
@@ -945,13 +1146,28 @@ export default function App() {
         address: payload.address,
         note: payload.note,
         items: payload.items,
+        subtotal: payload.subtotal,
+        shippingFee: payload.shippingFee,
+        shippingZone: payload.shippingZone,
+        shippingConfirmed: payload.shippingConfirmed,
         total: payload.total,
         paymentMethod: payload.paymentMethod,
         status: 'pending',
         stockDeducted: false,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (typeof payload.deliveryLat === 'number' && Number.isFinite(payload.deliveryLat)) {
+        orderDoc.deliveryLat = payload.deliveryLat;
+      }
+      if (typeof payload.deliveryLng === 'number' && Number.isFinite(payload.deliveryLng)) {
+        orderDoc.deliveryLng = payload.deliveryLng;
+      }
+      if (typeof payload.distanceKm === 'number' && Number.isFinite(payload.distanceKm)) {
+        orderDoc.distanceKm = payload.distanceKm;
+      }
+
+      batch.set(doc(db, 'orders', orderId), orderDoc);
       batch.set(doc(db, 'notifications', notifId), {
         type: 'online_order',
         title: `Pesanan Online Baru #${orderNumber}`,
@@ -971,7 +1187,25 @@ export default function App() {
     }
   };
 
-  // Handlers: Owner Update Online Order Status
+  // Handlers: Staff adjust real shipping fee on online order
+  const handleUpdateOrderShippingFee = async (order: OnlineOrder, realShippingFee: number) => {
+    const subtotal =
+      order.subtotal ?? order.items.reduce((s, it) => s + it.price * it.qty, 0);
+    const nextTotal = subtotal + realShippingFee;
+    try {
+      await updateDoc(doc(db, 'orders', order.id), {
+        shippingFee: realShippingFee,
+        total: nextTotal,
+        shippingConfirmed: true,
+        updatedAt: serverTimestamp(),
+      });
+      showToast(`Ongkir pesanan #${order.orderNumber} diperbarui ke ${formatRp(realShippingFee)}.`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `orders/${order.id}`);
+    }
+  };
+
+  // Handlers: Staff Update Online Order Status
   const handleUpdateOrderStatus = async (order: OnlineOrder, nextStatus: OrderStatus) => {
     try {
       const shouldDeduct =
@@ -995,15 +1229,8 @@ export default function App() {
             const nextStock = Math.max(0, (data.stock || 0) - it.qty);
             const nextSold = (data.sold || 0) + it.qty;
             tx.update(doc(db, 'publicProducts', it.productId), {
-              name: data.name,
-              category: data.category,
-              price: data.price,
               stock: nextStock,
               sold: nextSold,
-              lowStockThreshold: data.lowStockThreshold,
-              isPublished: data.isPublished,
-              description: data.description,
-              imageUrl: data.imageUrl,
               updatedAt: serverTimestamp(),
             });
             if (nextStock <= data.lowStockThreshold) {
@@ -1013,17 +1240,19 @@ export default function App() {
         }
 
         if (shouldRecordTx) {
-          order.items.forEach((it) => {
-            const hpp = costs[it.productId]?.hpp ?? Math.round(it.price * 0.6);
-            estProfit += (it.price - hpp) * it.qty;
-          });
+          if (isAdminKasir) {
+            order.items.forEach((it) => {
+              const hpp = costs[it.productId]?.hpp ?? Math.round(it.price * 0.6);
+              estProfit += (it.price - hpp) * it.qty;
+            });
+          }
           tx.set(doc(db, 'transactions', `tx_onl_${order.id}`), {
             orderNumber: order.orderNumber,
             source: 'online',
             customerName: order.customerName,
             items: order.items,
             total: order.total,
-            estimatedProfit: Math.round(estProfit),
+            estimatedProfit: isAdminKasir ? Math.round(estProfit) : 0,
             paymentMethod: order.paymentMethod,
             createdAt: serverTimestamp(),
           });
@@ -1046,7 +1275,7 @@ export default function App() {
         });
       }
 
-      if (shouldRecordTx) {
+      if (shouldRecordTx && isAdmin) {
         let estProfit = 0;
         order.items.forEach((it) => {
           const hpp = costs[it.productId]?.hpp ?? Math.round(it.price * 0.6);
@@ -1069,7 +1298,7 @@ export default function App() {
     }
   };
 
-  // Handlers: Settings
+  // Handlers: Settings (Admin only)
   const handleSaveSettings = async (
     pub: Omit<PublicStoreConfig, 'updatedAt'>,
     priv: Omit<PrivateSettings, 'updatedAt'>
@@ -1091,16 +1320,36 @@ export default function App() {
     }
   };
 
+  const quotaBanner = mapsQuotaExceeded ? (
+    <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm print:hidden">
+      <span>
+        Google Maps Platform quota reached. If you are the app owner, visit{' '}
+        <a
+          href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="underline font-semibold text-amber-950 hover:text-amber-800"
+        >
+          maps developer site
+        </a>{' '}
+        for instructions to update your account.
+      </span>
+    </div>
+  ) : null;
+
   // Public Storefront view
   if (viewMode === 'storefront') {
     return (
-      <StorefrontView
-        config={publicConfig}
-        products={publicProducts}
-        loading={publicLoading}
-        onSubmitOrder={handleSubmitOnlineOrder}
-        onBackToAdmin={() => switchMode('admin')}
-      />
+      <>
+        {quotaBanner}
+        <StorefrontView
+          config={publicConfig}
+          products={publicProducts}
+          loading={publicLoading}
+          onSubmitOrder={handleSubmitOnlineOrder}
+          onBackToAdmin={() => switchMode('admin')}
+        />
+      </>
     );
   }
 
@@ -1108,33 +1357,35 @@ export default function App() {
   if (!authReady) {
     return (
       <div className="min-h-screen bg-[#FDFBF7] flex items-center justify-center p-6">
-        <div className="text-center space-y-2">
-          <div className="w-10 h-10 rounded-xl bg-[#C26D1F] text-white mx-auto flex items-center justify-center">
-            <Cookie className="w-5 h-5" />
-          </div>
-          <p className="text-sm text-[#6B5B53]">Menyiapkan BuyaNoor...</p>
+        <div className="text-center space-y-3">
+          <StoreLogo
+            src={publicConfig.storeLogoUrl}
+            alt={publicConfig.storeName}
+            className="w-12 h-12 rounded-2xl mx-auto"
+          />
+          <p className="text-sm text-[#6B5B53]">Menyiapkan {publicConfig.storeName}...</p>
         </div>
       </div>
     );
   }
 
-  // Owner Sign-in gate
-  if (!user || !isOwnerUser) {
+  // Staff / Owner Sign-in gate
+  if (!user || !userRole) {
     return (
       <div className="min-h-screen bg-[#FDFBF7] grid grid-cols-1 lg:grid-cols-12">
         <div className="lg:col-span-6 hidden lg:block relative overflow-hidden">
           <img
-            src={BAKERY_ASSETS.hero}
-            alt="BuyaNoor Cookies dan Puding"
+            src={publicConfig.storeImageUrl || BAKERY_ASSETS.hero}
+            alt={`${publicConfig.storeName} Cookies dan Puding`}
             referrerPolicy="no-referrer"
             className="w-full h-full object-cover"
           />
           <div className="absolute inset-0 bg-gradient-to-t from-[#231A16]/85 via-[#231A16]/35 to-transparent flex flex-col justify-end p-12 text-white">
             <h2 className="font-display text-4xl font-semibold leading-tight max-w-md text-balance">
-              Kelola dapur, HPP, stok bahan, dan pesanan online dari satu tempat.
+              Kelola dapur, kasir, stok bahan, dan pesanan online dari satu tempat.
             </h2>
             <p className="text-sm text-white/80 mt-3 max-w-md">
-              Seluruh data tersinkron real-time di cloud dengan notifikasi langsung saat pelanggan memesan.
+              Akses aman sesuai peran: Admin (Pemilik), Admin Kasir, dan Kasir.
             </p>
           </div>
         </div>
@@ -1142,23 +1393,50 @@ export default function App() {
         <div className="lg:col-span-6 flex items-center justify-center p-6 sm:p-12">
           <div className="max-w-sm w-full space-y-7">
             <div className="space-y-2">
-              <div className="w-12 h-12 rounded-2xl bg-[#C26D1F] text-white flex items-center justify-center">
-                <Cookie className="w-6 h-6" />
-              </div>
+              <StoreLogo
+                src={publicConfig.storeLogoUrl}
+                alt={publicConfig.storeName}
+                className="w-14 h-14 rounded-2xl"
+              />
               <h1 className="font-display text-3xl font-bold text-[#231A16] tracking-tight pt-1">
                 {publicConfig.storeName}
               </h1>
               <p className="text-sm text-[#6B5B53] leading-relaxed">
-                Masuk sebagai pemilik toko untuk membuka Dashboard KPI, Kalkulator HPP, Stok Produk &amp; BMHP, Kasir QRIS, serta Notifikasi Pesanan Online.
+                Masuk dengan akun Google yang terdaftar sebagai Pemilik (Admin), Admin Kasir, atau Kasir toko.
               </p>
             </div>
 
-            {user && !isOwnerUser && (
+            {user && !userRole && (
               <div className="bg-rose-50 border border-rose-200 rounded-xl p-4 text-xs text-[#9F1239] space-y-1.5">
-                <p className="font-semibold">Akses Panel Pemilik Dibatasi</p>
-                <p>
-                  Akun <b>{user.email}</b> belum terdaftar sebagai pemilik toko. Silakan masuk menggunakan akun pemilik ({OWNER_EMAIL}) atau kunjungi Katalog Online Publik.
-                </p>
+                {authErrorMsg === 'missing_email' ? (
+                  <>
+                    <p className="font-semibold">Alamat Email Tidak Terbaca dari Google</p>
+                    <p>
+                      Akun Google ini tidak mengirimkan alamat email ke sistem (biasanya terjadi karena akun pernah dibuat saat pengaturan Firebase Auth mengizinkan duplikasi email). Minta pemilik menghapus akun bertanda <b>&ldquo;-&rdquo;</b> di <strong>Firebase Console → Authentication → Users</strong>, aktifkan <strong>One account per email address</strong> di tab <strong>Settings → User account linking</strong>, lalu coba masuk ulang.
+                    </p>
+                  </>
+                ) : authErrorMsg === 'inactive_member' ? (
+                  <>
+                    <p className="font-semibold">Akun Tim Sedang Nonaktif</p>
+                    <p>
+                      Akun <b>{resolvedEmail}</b> saat ini dinonaktifkan. Minta pemilik ({OWNER_EMAIL}) mengaktifkan kembali akses Anda di menu <strong>Pengaturan → Kelola Tim</strong>.
+                    </p>
+                  </>
+                ) : authErrorMsg === 'lookup_failed' ? (
+                  <>
+                    <p className="font-semibold">Gagal Memeriksa Hak Akses Akun</p>
+                    <p>
+                      Tidak dapat membaca izin untuk <b>{resolvedEmail || 'akun ini'}</b>. Pastikan koneksi stabil lalu klik <strong>Ganti Akun Google</strong> dan masuk kembali.
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <p className="font-semibold">Akun Belum Terdaftar di Tim Toko</p>
+                    <p>
+                      Akun <b>{resolvedEmail || user.email || '(tanpa email)'}</b> belum diberi akses tim. Minta pemilik ({OWNER_EMAIL}) menambahkan email Anda melalui menu <strong>Pengaturan → Kelola Tim</strong>, atau buka Katalog Online Publik.
+                    </p>
+                  </>
+                )}
               </div>
             )}
 
@@ -1170,7 +1448,7 @@ export default function App() {
                   onClick={handleGoogleSignIn}
                   className="w-full py-3 px-4 rounded-xl bg-[#231A16] hover:bg-[#3A2C25] disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer"
                 >
-                  {authBusy ? 'Membuka Login...' : 'Masuk dengan Google (Pemilik)'}
+                  {authBusy ? 'Membuka Login...' : 'Masuk dengan Google (Tim Toko)'}
                 </button>
               ) : (
                 <button
@@ -1202,234 +1480,277 @@ export default function App() {
     products.filter((p) => p.stock <= p.lowStockThreshold).length +
     bmhpItems.filter((b) => b.stock <= b.minStock).length;
 
-  const navItems: Array<{
+  const allNavItems: Array<{
     id: AdminTab;
     label: string;
     icon: typeof LayoutDashboard;
     count?: number;
+    roles: UserRole[];
   }> = [
-    { id: 'dashboard', label: 'Dashboard KPI', icon: LayoutDashboard },
-    { id: 'hpp', label: 'Kalkulator HPP', icon: Calculator },
-    { id: 'stock', label: 'Stok & BMHP', icon: Boxes, count: lowStockAlertCount },
-    { id: 'pos', label: 'Katalog & POS', icon: CreditCard },
-    { id: 'orders', label: 'Pesanan Online', icon: ShoppingBag, count: pendingOnlineCount },
-    { id: 'ai', label: 'AI Flyer & Konten', icon: Sparkles },
-    { id: 'settings', label: 'Pengaturan', icon: Settings },
+    { id: 'dashboard', label: 'Dashboard KPI', icon: LayoutDashboard, roles: ['admin', 'admin_kasir'] },
+    { id: 'hpp', label: 'Kalkulator HPP', icon: Calculator, roles: ['admin', 'admin_kasir'] },
+    { id: 'stock', label: 'Stok & BMHP', icon: Boxes, count: lowStockAlertCount, roles: ['admin', 'admin_kasir'] },
+    { id: 'pos', label: 'Katalog & POS', icon: CreditCard, roles: ['admin', 'admin_kasir', 'kasir'] },
+    { id: 'orders', label: 'Pesanan Online', icon: ShoppingBag, count: pendingOnlineCount, roles: ['admin', 'admin_kasir', 'kasir'] },
+    { id: 'ai', label: 'AI Flyer & Konten', icon: Sparkles, roles: ['admin', 'admin_kasir'] },
+    { id: 'settings', label: 'Pengaturan', icon: Settings, roles: ['admin'] },
   ];
 
-  const activeLabel = navItems.find((n) => n.id === activeTab)?.label ?? 'Dashboard KPI';
+  const navItems = allNavItems.filter((item) => item.roles.includes(userRole));
+  const activeLabel = navItems.find((n) => n.id === activeTab)?.label ?? navItems[0]?.label ?? 'BuyaNoor';
 
   return (
-    <div className="min-h-screen bg-[#FDFBF7] flex flex-col md:landscape:flex-row lg:flex-row">
-      {/* Sidebar Desktop & Tablet Landscape */}
-      <aside className="hidden md:landscape:flex lg:flex md:landscape:flex-col lg:flex-col md:landscape:w-56 lg:w-64 md:landscape:shrink-0 lg:shrink-0 md:landscape:sticky lg:sticky md:landscape:top-0 lg:top-0 md:landscape:h-screen lg:h-screen bg-white border-r border-[#EAE0D2] md:landscape:p-4 lg:p-5 print:hidden">
-        <div className="flex items-center gap-3 pb-6 border-b border-[#F3ECE1]">
-          <div className="w-10 h-10 rounded-xl bg-[#C26D1F] text-white flex items-center justify-center shrink-0">
-            <Cookie className="w-5 h-5" />
-          </div>
-          <span className="font-display text-lg font-bold text-[#231A16] truncate">
-            {publicConfig.storeName}
-          </span>
-        </div>
+    <div className="min-h-screen bg-[#FDFBF7] flex flex-col">
+      {quotaBanner}
 
-        <nav className="flex-1 py-4 space-y-1 overflow-y-auto" aria-label="Navigasi Utama">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const isActive = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.id)}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                  isActive
-                    ? 'bg-[#F7F1E7] text-[#9C5312] font-semibold'
-                    : 'text-[#6B5B53] hover:bg-[#FDFBF7] hover:text-[#231A16]'
-                }`}
-              >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span className="truncate">{item.label}</span>
-                {item.count !== undefined && item.count > 0 && (
-                  <span
-                    className={`ml-auto text-[11px] font-bold tabular-nums ${
-                      item.id === 'orders' ? 'text-[#BE123C]' : 'text-[#C26D1F]'
-                    }`}
-                  >
-                    {item.count}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
-
-        <div className="pt-4 border-t border-[#F3ECE1] space-y-2">
-          <button
-            type="button"
-            onClick={() => switchMode('storefront')}
-            className="w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border border-[#EAE0D2] hover:bg-[#F7F1E7] text-xs font-semibold text-[#231A16] transition-colors cursor-pointer"
-          >
-            <Store className="w-4 h-4 text-[#C26D1F]" />
-            Lihat Katalog Online
-          </button>
-          <button
-            type="button"
-            onClick={handleSignOut}
-            className="w-full flex items-center gap-2.5 px-3.5 py-2 rounded-xl text-xs font-medium text-[#6B5B53] hover:text-[#B91C1C] hover:bg-rose-50 transition-colors cursor-pointer"
-          >
-            <LogOut className="w-4 h-4" />
-            Keluar ({user.email?.split('@')[0]})
-          </button>
-        </div>
-      </aside>
-
-      {/* Main Wrapper */}
-      <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Bar Ringkas (Desktop & Mobile) */}
-        <header className="sticky top-0 z-40 h-16 bg-white/95 backdrop-blur-sm border-b border-[#EAE0D2] px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 print:hidden">
-          <div className="flex items-center gap-3 min-w-0">
-            <span className="md:landscape:hidden lg:hidden font-display text-lg font-bold text-[#231A16] whitespace-nowrap shrink-0">
-              {publicConfig.storeName}
-            </span>
-            <span className="hidden md:landscape:inline lg:inline text-sm text-[#6B5B53] whitespace-nowrap">
-              {publicConfig.storeName} <span className="mx-1.5 text-[#D8CBB8]">/</span>{' '}
-              <span className="font-semibold text-[#231A16]">{activeLabel}</span>
-            </span>
+      <div className="flex-1 flex flex-col md:landscape:flex-row lg:flex-row">
+        {/* Sidebar Desktop & Tablet Landscape */}
+        <aside className="hidden md:landscape:flex lg:flex md:landscape:flex-col lg:flex-col md:landscape:w-56 lg:w-64 md:landscape:shrink-0 lg:shrink-0 md:landscape:sticky lg:sticky md:landscape:top-0 lg:top-0 md:landscape:h-screen lg:h-screen bg-white border-r border-[#EAE0D2] md:landscape:p-4 lg:p-4 print:hidden">
+          <div className="flex items-center gap-3 pb-4 border-b border-[#F3ECE1]">
+            <StoreLogo
+              src={publicConfig.storeLogoUrl}
+              alt={publicConfig.storeName}
+              className="w-10 h-10 rounded-xl"
+            />
+            <div className="min-w-0">
+              <span className="block font-display text-lg font-bold text-[#231A16] truncate leading-tight">
+                {publicConfig.storeName}
+              </span>
+              <span className="block text-[11px] font-medium text-[#9C5312] truncate">
+                {ROLE_LABEL[userRole]}
+              </span>
+            </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <nav className="flex-1 py-3 space-y-0.5 overflow-y-auto" aria-label="Navigasi Utama">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveTab(item.id)}
+                  className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    isActive
+                      ? 'bg-[#F7F1E7] text-[#9C5312] font-semibold'
+                      : 'text-[#6B5B53] hover:bg-[#FDFBF7] hover:text-[#231A16]'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{item.label}</span>
+                  {item.count !== undefined && item.count > 0 && (
+                    <span
+                      className={`ml-auto text-[11px] font-bold tabular-nums ${
+                        item.id === 'orders' ? 'text-[#BE123C]' : 'text-[#C26D1F]'
+                      }`}
+                    >
+                      {item.count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="pt-3 border-t border-[#F3ECE1] space-y-1.5">
             <button
               type="button"
               onClick={() => switchMode('storefront')}
-              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#EAE0D2] bg-white hover:bg-[#F7F1E7] text-xs font-semibold text-[#231A16] cursor-pointer whitespace-nowrap"
+              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl border border-[#EAE0D2] hover:bg-[#F7F1E7] text-xs font-semibold text-[#231A16] transition-colors cursor-pointer"
             >
-              <Store className="w-3.5 h-3.5 text-[#C26D1F]" />
-              Toko Online
+              <Store className="w-4 h-4 text-[#C26D1F]" />
+              Lihat Katalog Online
             </button>
-            <NotificationBell
-              notifications={notifications}
-              onMarkRead={handleMarkNotifRead}
-              onMarkAllRead={handleMarkAllNotifRead}
-              onNavigate={handleNotifNavigate}
-            />
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[#6B5B53] hover:text-[#B91C1C] hover:bg-rose-50 transition-colors cursor-pointer"
+            >
+              <LogOut className="w-4 h-4 shrink-0" />
+              <span className="truncate">Keluar ({(resolvedEmail || user.email || 'Akun').split('@')[0]})</span>
+            </button>
           </div>
-        </header>
+        </aside>
 
-        {/* Navigasi horizontal portrait/mobile (disembunyikan saat tablet landscape & laptop) */}
-        <nav
-          aria-label="Navigasi Mobile"
-          className="md:landscape:hidden lg:hidden bg-white border-b border-[#EAE0D2] px-3 py-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar print:hidden"
-        >
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const isActive = activeTab === item.id;
-            return (
+        {/* Main Wrapper */}
+        <div className="flex-1 min-w-0 flex flex-col">
+          {/* Top Bar Ringkas */}
+          <header className="sticky top-0 z-40 h-16 bg-white/95 backdrop-blur-sm border-b border-[#EAE0D2] px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 print:hidden">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="md:landscape:hidden lg:hidden flex items-center gap-2.5 min-w-0">
+                <StoreLogo
+                  src={publicConfig.storeLogoUrl}
+                  alt={publicConfig.storeName}
+                  className="w-8 h-8 rounded-lg"
+                />
+                <div className="min-w-0">
+                  <span className="block font-display text-base font-bold text-[#231A16] whitespace-nowrap leading-tight">
+                    {publicConfig.storeName}
+                  </span>
+                  <span className="block text-[10px] font-medium text-[#9C5312]">
+                    {ROLE_LABEL[userRole]}
+                  </span>
+                </div>
+              </div>
+              <span className="hidden md:landscape:inline lg:inline text-sm text-[#6B5B53] whitespace-nowrap">
+                {publicConfig.storeName} <span className="mx-1.5 text-[#D8CBB8]">/</span>{' '}
+                <span className="font-semibold text-[#231A16]">{activeLabel}</span>
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2.5 shrink-0">
               <button
-                key={`m-${item.id}`}
                 type="button"
-                onClick={() => setActiveTab(item.id)}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
-                  isActive ? 'bg-[#231A16] text-white' : 'bg-[#F7F1E7] text-[#6B5B53]'
-                }`}
+                onClick={() => switchMode('storefront')}
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#EAE0D2] bg-white hover:bg-[#F7F1E7] text-xs font-semibold text-[#231A16] cursor-pointer whitespace-nowrap"
               >
-                <Icon className="w-3.5 h-3.5" />
-                {item.label}
-                {item.count !== undefined && item.count > 0 && (
-                  <span className="ml-0.5 tabular-nums opacity-90">({item.count})</span>
-                )}
+                <Store className="w-3.5 h-3.5 text-[#C26D1F]" />
+                Toko Online
               </button>
-            );
-          })}
-        </nav>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="md:landscape:hidden lg:hidden p-2 rounded-xl border border-[#EAE0D2] text-[#6B5B53] hover:text-[#B91C1C] cursor-pointer"
+                aria-label="Keluar"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+              <NotificationBell
+                notifications={notifications}
+                onMarkRead={handleMarkNotifRead}
+                onMarkAllRead={handleMarkAllNotifRead}
+                onNavigate={handleNotifNavigate}
+              />
+            </div>
+          </header>
 
-        {/* Area Konten */}
-        <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 print:hidden">
-          {activeTab === 'dashboard' && (
-            <DashboardView
-              products={products}
-              costs={costs}
-              bmhpItems={bmhpItems}
-              orders={orders}
-              transactions={transactions}
-              onNavigateTab={(tab, sub) => {
-                setActiveTab(tab);
-                if (sub) setStockSubTab(sub);
-              }}
-              onOpenStorefront={() => switchMode('storefront')}
-              onSeedDemo={handleSeedDemo}
-              seeding={seeding}
-            />
-          )}
+          {/* Navigasi horizontal portrait/mobile */}
+          <nav
+            aria-label="Navigasi Mobile"
+            className="md:landscape:hidden lg:hidden bg-white border-b border-[#EAE0D2] px-3 py-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar print:hidden"
+          >
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeTab === item.id;
+              return (
+                <button
+                  key={`m-${item.id}`}
+                  type="button"
+                  onClick={() => setActiveTab(item.id)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                    isActive ? 'bg-[#231A16] text-white' : 'bg-[#F7F1E7] text-[#6B5B53]'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  {item.label}
+                  {item.count !== undefined && item.count > 0 && (
+                    <span className="ml-0.5 tabular-nums opacity-90">({item.count})</span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
 
-          {activeTab === 'hpp' && (
-            <HppCalculatorView
-              bmhpItems={bmhpItems}
-              savedDraft={hppDraft}
-              onSaveDraft={handleSaveHppDraft}
-              onSaveBatchToCatalog={handleSaveBatchToCatalog}
-              onSendToFlyer={(payload) => {
-                setFlyerSeed(payload);
-                setActiveTab('ai');
-              }}
-            />
-          )}
+          {/* Area Konten */}
+          <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 print:hidden">
+            {activeTab === 'dashboard' && isAdminKasir && (
+              <DashboardView
+                storeName={publicConfig.storeName}
+                storeImageUrl={publicConfig.storeImageUrl}
+                products={products}
+                costs={costs}
+                bmhpItems={bmhpItems}
+                orders={orders}
+                transactions={transactions}
+                onNavigateTab={(tab, sub) => {
+                  setActiveTab(tab);
+                  if (sub) setStockSubTab(sub);
+                }}
+                onOpenStorefront={() => switchMode('storefront')}
+                onSeedDemo={handleSeedDemo}
+                seeding={seeding}
+              />
+            )}
 
-          {activeTab === 'stock' && (
-            <InventoryView
-              subTab={stockSubTab}
-              onChangeSubTab={setStockSubTab}
-              products={products}
-              costs={costs}
-              bmhpItems={bmhpItems}
-              bmhpMovements={bmhpMovements}
-              onAddProduct={handleAddProduct}
-              onAdjustProductStock={handleAdjustProductStock}
-              onTogglePublish={handleTogglePublish}
-              onDeleteProduct={handleDeleteProduct}
-              onAddBmhp={handleAddBmhp}
-              onAdjustBmhpStock={handleAdjustBmhpStock}
-              onDeleteBmhp={handleDeleteBmhp}
-            />
-          )}
+            {activeTab === 'hpp' && isAdminKasir && (
+              <HppCalculatorView
+                bmhpItems={bmhpItems}
+                savedDraft={hppDraft}
+                onSaveDraft={handleSaveHppDraft}
+                onSaveBatchToCatalog={handleSaveBatchToCatalog}
+                onSendToFlyer={(payload) => {
+                  setFlyerSeed(payload);
+                  setActiveTab('ai');
+                }}
+              />
+            )}
 
-          {activeTab === 'pos' && (
-            <PosView
-              products={products}
-              transactions={transactions}
-              storeName={publicConfig.storeName}
-              qrisImageUrl={publicConfig.qrisImageUrl}
-              onConfirmPayment={handleConfirmPosPayment}
-              onOpenReceipt={(r) => setActiveReceipt(r)}
-            />
-          )}
+            {activeTab === 'stock' && isAdminKasir && (
+              <InventoryView
+                subTab={stockSubTab}
+                onChangeSubTab={setStockSubTab}
+                products={products}
+                costs={costs}
+                bmhpItems={bmhpItems}
+                bmhpMovements={bmhpMovements}
+                onAddProduct={handleAddProduct}
+                onAdjustProductStock={handleAdjustProductStock}
+                onTogglePublish={handleTogglePublish}
+                onDeleteProduct={handleDeleteProduct}
+                onAddBmhp={handleAddBmhp}
+                onAdjustBmhpStock={handleAdjustBmhpStock}
+                onDeleteBmhp={handleDeleteBmhp}
+              />
+            )}
 
-          {activeTab === 'orders' && (
-            <OnlineOrdersView
-              orders={orders}
-              onUpdateStatus={handleUpdateOrderStatus}
-              onOpenReceipt={(r) => setActiveReceipt(r)}
-              onOpenStorefront={() => switchMode('storefront')}
-            />
-          )}
+            {activeTab === 'pos' && (
+              <PosView
+                products={products}
+                transactions={transactions}
+                sessionReceipts={sessionReceipts}
+                userRole={userRole}
+                storeName={publicConfig.storeName}
+                qrisImageUrl={publicConfig.qrisImageUrl}
+                qrisPayload={publicConfig.qrisPayload}
+                onConfirmPayment={handleConfirmPosPayment}
+                onOpenReceipt={(r) => setActiveReceipt(r)}
+              />
+            )}
 
-          {activeTab === 'ai' && (
-            <AiFlyerView
-              products={products}
-              initialData={flyerSeed}
-              storeName={publicConfig.storeName}
-              contactLine={`WA: ${publicConfig.whatsappNumber} · ${publicConfig.instagramHandle}`}
-            />
-          )}
+            {activeTab === 'orders' && (
+              <OnlineOrdersView
+                orders={orders}
+                storeConfig={publicConfig}
+                onUpdateStatus={handleUpdateOrderStatus}
+                onUpdateShippingFee={handleUpdateOrderShippingFee}
+                onOpenReceipt={(r) => setActiveReceipt(r)}
+                onOpenStorefront={() => switchMode('storefront')}
+              />
+            )}
 
-          {activeTab === 'settings' && (
-            <SettingsView
-              publicConfig={publicConfig}
-              privateSettings={privateSettings}
-              onSaveSettings={handleSaveSettings}
-              onOpenStorefront={() => switchMode('storefront')}
-            />
-          )}
-        </main>
+            {activeTab === 'ai' && isAdminKasir && (
+              <AiFlyerView
+                products={products}
+                initialData={flyerSeed}
+                storeName={publicConfig.storeName}
+                contactLine={`WA: ${publicConfig.whatsappNumber} · ${publicConfig.instagramHandle}`}
+              />
+            )}
+
+            {activeTab === 'settings' && isAdmin && (
+              <SettingsView
+                publicConfig={publicConfig}
+                privateSettings={privateSettings}
+                teamMembers={teamMembers}
+                onSaveSettings={handleSaveSettings}
+                onSaveTeamMember={handleSaveTeamMember}
+                onDeleteTeamMember={handleDeleteTeamMember}
+                onOpenStorefront={() => switchMode('storefront')}
+              />
+            )}
+          </main>
+        </div>
       </div>
 
       {/* Modal Preview & Cetak Struk Thermal */}

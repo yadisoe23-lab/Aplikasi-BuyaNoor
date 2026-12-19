@@ -24,14 +24,54 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+    function authEmail() {
+      return ('email' in request.auth.token && request.auth.token.email is string && request.auth.token.email.size() > 0)
+        ? request.auth.token.email.lower()
+        : (
+            'firebase' in request.auth.token
+            && request.auth.token.firebase.sign_in_provider == 'google.com'
+            && 'identities' in request.auth.token.firebase
+            && 'email' in request.auth.token.firebase.identities
+            && request.auth.token.firebase.identities.email is list
+            && request.auth.token.firebase.identities.email.size() > 0
+              ? request.auth.token.firebase.identities.email[0].lower()
+              : ''
+          );
     }
 
-    function isOwner() {
+    function isVerifiedUser() {
+      return isSignedIn() && authEmail().size() > 0 && (
+        ('email_verified' in request.auth.token && request.auth.token.email_verified == true) ||
+        ('firebase' in request.auth.token && request.auth.token.firebase.sign_in_provider == 'google.com')
+      );
+    }
+
+    function myEmailKey() {
+      return authEmail().replace('[^a-z0-9]', '_');
+    }
+
+    function isAdmin() {
       return isVerifiedUser() && (
-        request.auth.token.email == 'yadisoe23@gmail.com' ||
+        authEmail() == 'yadisoe23@gmail.com' ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isAdminKasir() {
+      return isAdmin() || (
+        isVerifiedUser()
+        && exists(/databases/$(database)/documents/teamMembers/$(myEmailKey()))
+        && get(/databases/$(database)/documents/teamMembers/$(myEmailKey())).data.isActive == true
+        && get(/databases/$(database)/documents/teamMembers/$(myEmailKey())).data.role == 'admin_kasir'
+      );
+    }
+
+    function isStaff() {
+      return isAdmin() || (
+        isVerifiedUser()
+        && exists(/databases/$(database)/documents/teamMembers/$(myEmailKey()))
+        && get(/databases/$(database)/documents/teamMembers/$(myEmailKey())).data.isActive == true
+        && get(/databases/$(database)/documents/teamMembers/$(myEmailKey())).data.role in ['admin_kasir', 'kasir']
       );
     }
 
@@ -40,6 +80,16 @@ service cloud.firestore {
     }
 
     // Validation blueprints
+    function isValidTeamMember(data) {
+      return data.keys().hasAll(['name', 'email', 'role', 'isActive', 'updatedAt'])
+      && data.keys().hasOnly(['name', 'email', 'role', 'isActive', 'updatedAt'])
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+      && data.email is string && data.email.size() >= 5 && data.email.size() <= 150
+      && data.role in ['admin_kasir', 'kasir']
+      && data.isActive is bool
+      && isValidTimestamp(data.updatedAt);
+    }
+
     function isValidPublicProduct(data) {
       return data.keys().hasAll([
         'name', 'category', 'price', 'stock', 'sold',
@@ -128,19 +178,27 @@ service cloud.firestore {
       ])
       && data.keys().hasOnly([
         'orderNumber', 'customerName', 'customerPhone', 'deliveryType',
-        'address', 'note', 'items', 'total', 'paymentMethod',
-        'status', 'stockDeducted', 'createdAt', 'updatedAt'
+        'address', 'note', 'items', 'subtotal', 'shippingFee', 'shippingZone',
+        'shippingConfirmed', 'deliveryLat', 'deliveryLng', 'distanceKm',
+        'total', 'paymentMethod', 'status', 'stockDeducted', 'createdAt', 'updatedAt'
       ])
       && data.orderNumber is string && data.orderNumber.size() >= 3 && data.orderNumber.size() <= 40
       && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100
       && data.customerPhone is string && data.customerPhone.size() >= 6 && data.customerPhone.size() <= 30
-      && data.deliveryType in ['pickup', 'delivery']
+      && data.deliveryType in ['pickup', 'buyer_courier', 'seller_delivery', 'delivery']
       && data.address is string && data.address.size() <= 300
       && data.note is string && data.note.size() <= 300
       && data.items is list && data.items.size() >= 1 && data.items.size() <= 25
       && data.items[0] is map
+      && (!('subtotal' in data) || (data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 100000000))
+      && (!('shippingFee' in data) || (data.shippingFee is number && data.shippingFee >= 0 && data.shippingFee <= 10000000))
+      && (!('shippingZone' in data) || (data.shippingZone is string && data.shippingZone.size() <= 100))
+      && (!('shippingConfirmed' in data) || data.shippingConfirmed is bool)
+      && (!('deliveryLat' in data) || (data.deliveryLat is number && data.deliveryLat >= -90 && data.deliveryLat <= 90))
+      && (!('deliveryLng' in data) || (data.deliveryLng is number && data.deliveryLng >= -180 && data.deliveryLng <= 180))
+      && (!('distanceKm' in data) || (data.distanceKm is number && data.distanceKm >= 0 && data.distanceKm <= 1000))
       && data.total is number && data.total > 0 && data.total <= 100000000
-      && data.paymentMethod in ['qris', 'transfer', 'cod']
+      && data.paymentMethod in ['qris', 'transfer', 'cash_pickup', 'cod']
       && data.status in ['pending', 'processing', 'ready', 'completed', 'cancelled']
       && data.stockDeducted is bool
       && isValidTimestamp(data.createdAt)
@@ -163,7 +221,7 @@ service cloud.firestore {
       && data.items[0] is map
       && data.total is number && data.total >= 0 && data.total <= 100000000
       && data.estimatedProfit is number && data.estimatedProfit >= -100000000 && data.estimatedProfit <= 100000000
-      && data.paymentMethod in ['qris', 'tunai', 'transfer', 'cod']
+      && data.paymentMethod in ['qris', 'tunai', 'transfer', 'cash_pickup', 'cod']
       && isValidTimestamp(data.createdAt);
     }
 
@@ -190,7 +248,14 @@ service cloud.firestore {
       ])
       && data.keys().hasOnly([
         'storeName', 'whatsappNumber', 'instagramHandle',
-        'promoText', 'deliveryNote', 'isStoreOpen', 'qrisImageUrl', 'updatedAt'
+        'promoText', 'deliveryNote', 'isStoreOpen',
+        'qrisImageUrl', 'qrisPayload',
+        'bankName', 'bankAccountNumber', 'bankAccountHolder',
+        'storeLat', 'storeLng', 'storeAddressLabel',
+        'shippingBaseFee', 'shippingBaseKm', 'shippingPerKm', 'shippingMaxKm',
+        'shippingZones',
+        'storeLogoUrl', 'storeImageUrl', 'footerText', 'showFooterInstagram', 'showFooterContact',
+        'updatedAt'
       ])
       && data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 80
       && data.whatsappNumber is string && data.whatsappNumber.size() >= 6 && data.whatsappNumber.size() <= 25
@@ -199,6 +264,23 @@ service cloud.firestore {
       && data.deliveryNote is string && data.deliveryNote.size() <= 240
       && data.isStoreOpen is bool
       && (!('qrisImageUrl' in data) || (data.qrisImageUrl is string && data.qrisImageUrl.size() <= 250000))
+      && (!('qrisPayload' in data) || (data.qrisPayload is string && data.qrisPayload.size() <= 1000))
+      && (!('bankName' in data) || (data.bankName is string && data.bankName.size() <= 60))
+      && (!('bankAccountNumber' in data) || (data.bankAccountNumber is string && data.bankAccountNumber.size() <= 40))
+      && (!('bankAccountHolder' in data) || (data.bankAccountHolder is string && data.bankAccountHolder.size() <= 100))
+      && (!('storeLat' in data) || (data.storeLat is number && data.storeLat >= -90 && data.storeLat <= 90))
+      && (!('storeLng' in data) || (data.storeLng is number && data.storeLng >= -180 && data.storeLng <= 180))
+      && (!('storeAddressLabel' in data) || (data.storeAddressLabel is string && data.storeAddressLabel.size() <= 240))
+      && (!('shippingBaseFee' in data) || (data.shippingBaseFee is number && data.shippingBaseFee >= 0 && data.shippingBaseFee <= 10000000))
+      && (!('shippingBaseKm' in data) || (data.shippingBaseKm is number && data.shippingBaseKm >= 0 && data.shippingBaseKm <= 200))
+      && (!('shippingPerKm' in data) || (data.shippingPerKm is number && data.shippingPerKm >= 0 && data.shippingPerKm <= 1000000))
+      && (!('shippingMaxKm' in data) || (data.shippingMaxKm is number && data.shippingMaxKm >= 0 && data.shippingMaxKm <= 500))
+      && (!('shippingZones' in data) || (data.shippingZones is list && data.shippingZones.size() <= 15 && (data.shippingZones.size() == 0 || data.shippingZones[0] is map)))
+      && (!('storeLogoUrl' in data) || (data.storeLogoUrl is string && data.storeLogoUrl.size() <= 150000))
+      && (!('storeImageUrl' in data) || (data.storeImageUrl is string && data.storeImageUrl.size() <= 480000))
+      && (!('footerText' in data) || (data.footerText is string && data.footerText.size() <= 140))
+      && (!('showFooterInstagram' in data) || data.showFooterInstagram is bool)
+      && (!('showFooterContact' in data) || data.showFooterContact is bool)
       && isValidTimestamp(data.updatedAt);
     }
 
@@ -213,93 +295,107 @@ service cloud.firestore {
       && isValidTimestamp(data.updatedAt);
     }
 
-    // Admins registry (read own doc or owner; writes blocked from client)
+    // Admins registry (read own doc or admin; writes blocked from client)
     match /admins/{uid} {
-      allow get: if isValidId(uid) && isVerifiedUser() && (request.auth.uid == uid || isOwner());
-      allow list: if isOwner();
+      allow get: if isValidId(uid) && isVerifiedUser() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
       allow create, update, delete: if false;
     }
 
-    // Public products: public can only read published products; owner manages all
+    // Team members registry (emailKey lookup; only admin manages list & writes)
+    match /teamMembers/{emailKey} {
+      allow get: if isValidId(emailKey) && (isAdmin() || (isVerifiedUser() && emailKey == myEmailKey()));
+      allow list: if isAdmin();
+      allow create: if isValidId(emailKey) && isAdmin() && isValidTeamMember(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isValidId(emailKey) && isAdmin() && isValidTeamMember(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isValidId(emailKey) && isAdmin();
+    }
+
+    // Public products: public reads published; staff reads all; Admin Kasir/Admin manage; Kasir can only update stock/sold during sales
     match /publicProducts/{productId} {
-      allow get: if isValidId(productId) && (existing().isPublished == true || isOwner());
-      allow list: if existing().isPublished == true || isOwner();
-      allow create: if isValidId(productId) && isOwner() && isValidPublicProduct(incoming()) && incoming().updatedAt == request.time;
-      allow update: if isValidId(productId) && isOwner() && isValidPublicProduct(incoming()) && incoming().updatedAt == request.time;
-      allow delete: if isValidId(productId) && isOwner();
+      allow get: if isValidId(productId) && (existing().isPublished == true || isStaff());
+      allow list: if existing().isPublished == true || isStaff();
+      allow create: if isValidId(productId) && isAdminKasir() && isValidPublicProduct(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isValidId(productId) && isValidPublicProduct(incoming()) && incoming().updatedAt == request.time && (
+        isAdminKasir() ||
+        (isStaff() && incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'sold', 'updatedAt']))
+      );
+      allow delete: if isValidId(productId) && isAdminKasir();
     }
 
-    // Private product costs (HPP & margins) — strictly owner only
+    // Private product costs (HPP & margins) — strictly Admin & Admin Kasir (Kasir DENIED)
     match /productCosts/{productId} {
-      allow get: if isValidId(productId) && isOwner();
-      allow list: if isOwner();
-      allow create: if isValidId(productId) && isOwner() && isValidProductCost(incoming()) && incoming().productId == productId && incoming().updatedAt == request.time;
-      allow update: if isValidId(productId) && isOwner() && isValidProductCost(incoming()) && incoming().productId == existing().productId && incoming().updatedAt == request.time;
-      allow delete: if isValidId(productId) && isOwner();
+      allow get: if isValidId(productId) && isAdminKasir();
+      allow list: if isAdminKasir();
+      allow create: if isValidId(productId) && isAdminKasir() && isValidProductCost(incoming()) && incoming().productId == productId && incoming().updatedAt == request.time;
+      allow update: if isValidId(productId) && isAdminKasir() && isValidProductCost(incoming()) && incoming().productId == existing().productId && incoming().updatedAt == request.time;
+      allow delete: if isValidId(productId) && isAdminKasir();
     }
 
-    // BMHP raw materials & packaging — strictly owner only
+    // BMHP raw materials & packaging — strictly Admin & Admin Kasir (Kasir DENIED)
     match /bmhpItems/{bmhpId} {
-      allow get: if isValidId(bmhpId) && isOwner();
-      allow list: if isOwner();
-      allow create: if isValidId(bmhpId) && isOwner() && isValidBmhpItem(incoming()) && incoming().updatedAt == request.time;
-      allow update: if isValidId(bmhpId) && isOwner() && isValidBmhpItem(incoming()) && incoming().updatedAt == request.time;
-      allow delete: if isValidId(bmhpId) && isOwner();
+      allow get: if isValidId(bmhpId) && isAdminKasir();
+      allow list: if isAdminKasir();
+      allow create: if isValidId(bmhpId) && isAdminKasir() && isValidBmhpItem(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isValidId(bmhpId) && isAdminKasir() && isValidBmhpItem(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isValidId(bmhpId) && isAdminKasir();
     }
 
-    // BMHP movement logs (append-only) — strictly owner only
+    // BMHP movement logs (append-only) — strictly Admin & Admin Kasir
     match /bmhpMovements/{movementId} {
-      allow get: if isValidId(movementId) && isOwner();
-      allow list: if isOwner();
-      allow create: if isValidId(movementId) && isOwner() && isValidBmhpMovement(incoming()) && incoming().createdAt == request.time;
+      allow get: if isValidId(movementId) && isAdminKasir();
+      allow list: if isAdminKasir();
+      allow create: if isValidId(movementId) && isAdminKasir() && isValidBmhpMovement(incoming()) && incoming().createdAt == request.time;
       allow update: if false;
-      allow delete: if isValidId(movementId) && isOwner();
+      allow delete: if isValidId(movementId) && isAdminKasir();
     }
 
-    // HPP calculator drafts — strictly owner only
+    // HPP calculator drafts — strictly Admin & Admin Kasir
     match /hppDrafts/{draftId} {
-      allow get: if isValidId(draftId) && isOwner();
-      allow list: if isOwner();
-      allow create: if isValidId(draftId) && isOwner() && isValidHppDraft(incoming()) && incoming().updatedAt == request.time;
-      allow update: if isValidId(draftId) && isOwner() && isValidHppDraft(incoming()) && incoming().updatedAt == request.time;
-      allow delete: if isValidId(draftId) && isOwner();
+      allow get: if isValidId(draftId) && isAdminKasir();
+      allow list: if isAdminKasir();
+      allow create: if isValidId(draftId) && isAdminKasir() && isValidHppDraft(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isValidId(draftId) && isAdminKasir() && isValidHppDraft(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isValidId(draftId) && isAdminKasir();
     }
 
-    // Online orders: public can ONLY create pending order with server timestamps; only owner reads/updates/deletes (PII isolation)
+    // Online orders: public creates pending non-COD order; staff reads/updates (status, stockDeducted, shipping adjustments); Admin/AdminKasir delete
     match /orders/{orderId} {
-      allow get: if isValidId(orderId) && isOwner();
-      allow list: if isOwner();
+      allow get: if isValidId(orderId) && isStaff();
+      allow list: if isStaff();
       allow create: if isValidId(orderId)
         && isValidOnlineOrder(incoming())
+        && incoming().paymentMethod in ['qris', 'transfer', 'cash_pickup']
+        && incoming().deliveryType in ['pickup', 'buyer_courier', 'seller_delivery']
         && incoming().status == 'pending'
         && incoming().stockDeducted == false
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(orderId)
-        && isOwner()
+        && isStaff()
         && isValidOnlineOrder(incoming())
         && incoming().createdAt == existing().createdAt
         && incoming().orderNumber == existing().orderNumber
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'stockDeducted', 'updatedAt']);
-      allow delete: if isValidId(orderId) && isOwner();
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'stockDeducted', 'shippingFee', 'total', 'shippingConfirmed', 'updatedAt']);
+      allow delete: if isValidId(orderId) && isAdminKasir();
     }
 
-    // Transactions — strictly owner only
+    // Transactions: staff can record paid sales; only Admin & Admin Kasir can read historical KPI/profit records
     match /transactions/{txId} {
-      allow get: if isValidId(txId) && isOwner();
-      allow list: if isOwner();
-      allow create: if isValidId(txId) && isOwner() && isValidTransaction(incoming()) && incoming().createdAt == request.time;
+      allow get: if isValidId(txId) && isAdminKasir();
+      allow list: if isAdminKasir();
+      allow create: if isValidId(txId) && isStaff() && isValidTransaction(incoming()) && incoming().createdAt == request.time;
       allow update: if false;
-      allow delete: if isValidId(txId) && isOwner();
+      allow delete: if isValidId(txId) && isAdminKasir();
     }
 
-    // Notifications: owner reads/updates/deletes; public can ONLY create an online_order alert atomically alongside a real order doc
+    // Notifications: staff reads/marks read/creates stock alerts; public creates online_order alert atomically; Admin/AdminKasir delete
     match /notifications/{notifId} {
-      allow get: if isValidId(notifId) && isOwner();
-      allow list: if isOwner();
+      allow get: if isValidId(notifId) && isStaff();
+      allow list: if isStaff();
       allow create: if isValidId(notifId) && isValidNotification(incoming()) && incoming().createdAt == request.time && (
-        isOwner() ||
+        isStaff() ||
         (
           incoming().type == 'online_order' &&
           incoming().targetTab == 'orders' &&
@@ -308,28 +404,28 @@ service cloud.firestore {
         )
       );
       allow update: if isValidId(notifId)
-        && isOwner()
+        && isStaff()
         && isValidNotification(incoming())
         && incoming().createdAt == existing().createdAt
         && incoming().diff(existing()).affectedKeys().hasOnly(['isRead']);
-      allow delete: if isValidId(notifId) && isOwner();
+      allow delete: if isValidId(notifId) && isAdminKasir();
     }
 
-    // Public store config
+    // Public store config (Admin manages)
     match /publicStoreConfig/{configId} {
       allow get: if isValidId(configId) && configId == 'default';
-      allow list: if isOwner();
-      allow create: if isValidId(configId) && configId == 'default' && isOwner() && isValidPublicStoreConfig(incoming()) && incoming().updatedAt == request.time;
-      allow update: if isValidId(configId) && configId == 'default' && isOwner() && isValidPublicStoreConfig(incoming()) && incoming().updatedAt == request.time;
+      allow list: if isAdmin();
+      allow create: if isValidId(configId) && configId == 'default' && isAdmin() && isValidPublicStoreConfig(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isValidId(configId) && configId == 'default' && isAdmin() && isValidPublicStoreConfig(incoming()) && incoming().updatedAt == request.time;
       allow delete: if false;
     }
 
-    // Private owner settings
+    // Private owner settings (strictly Admin only)
     match /privateSettings/{settingId} {
-      allow get: if isValidId(settingId) && isOwner();
-      allow list: if isOwner();
-      allow create: if isValidId(settingId) && isOwner() && isValidPrivateSettings(incoming()) && incoming().updatedAt == request.time;
-      allow update: if isValidId(settingId) && isOwner() && isValidPrivateSettings(incoming()) && incoming().updatedAt == request.time;
+      allow get: if isValidId(settingId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(settingId) && isAdmin() && isValidPrivateSettings(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isValidId(settingId) && isAdmin() && isValidPrivateSettings(incoming()) && incoming().updatedAt == request.time;
       allow delete: if false;
     }
   }

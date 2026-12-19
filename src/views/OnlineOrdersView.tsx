@@ -1,11 +1,26 @@
 import { useState } from 'react';
-import { MessageCircle, Printer, CheckCircle2, ExternalLink, Clock, PackageCheck, XCircle } from 'lucide-react';
-import type { OnlineOrder, OrderStatus, ReceiptData } from '../types';
+import {
+  MessageCircle,
+  Printer,
+  CheckCircle2,
+  ExternalLink,
+  Clock,
+  PackageCheck,
+  XCircle,
+  MapPin,
+  Edit3,
+  Check,
+  X,
+} from 'lucide-react';
+import type { OnlineOrder, OrderStatus, PublicStoreConfig, ReceiptData } from '../types';
 import { formatDateTime, formatRp, sanitizeWaPhone } from '../lib/format';
+import { buildGoogleMapsPinUrl } from '../lib/shipping';
 
 interface OnlineOrdersViewProps {
   orders: OnlineOrder[];
+  storeConfig: PublicStoreConfig;
   onUpdateStatus: (order: OnlineOrder, nextStatus: OrderStatus) => Promise<void>;
+  onUpdateShippingFee: (order: OnlineOrder, realShippingFee: number) => Promise<void>;
   onOpenReceipt: (receipt: ReceiptData) => void;
   onOpenStorefront: () => void;
 }
@@ -20,12 +35,16 @@ const STATUS_META: Record<OrderStatus, { label: string; color: string }> = {
 
 export function OnlineOrdersView({
   orders,
+  storeConfig,
   onUpdateStatus,
+  onUpdateShippingFee,
   onOpenReceipt,
   onOpenStorefront,
 }: OnlineOrdersViewProps) {
   const [filter, setFilter] = useState<'all' | OrderStatus>('all');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [editingShippingId, setEditingShippingId] = useState<string | null>(null);
+  const [shippingInput, setShippingInput] = useState<number>(0);
 
   const filtered = orders.filter((o) => filter === 'all' || o.status === filter);
   const countBy = (st: OrderStatus) => orders.filter((o) => o.status === st).length;
@@ -38,6 +57,23 @@ export function OnlineOrdersView({
       setBusyId(null);
     }
   };
+
+  const startEditShipping = (order: OnlineOrder) => {
+    setEditingShippingId(order.id);
+    setShippingInput(order.shippingFee ?? 0);
+  };
+
+  const saveShipping = async (order: OnlineOrder) => {
+    setBusyId(order.id);
+    try {
+      await onUpdateShippingFee(order, Math.max(0, Math.round(Number(shippingInput) || 0)));
+      setEditingShippingId(null);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const hasBankInfo = Boolean(storeConfig.bankName && storeConfig.bankAccountNumber);
 
   return (
     <div className="space-y-6">
@@ -97,10 +133,46 @@ export function OnlineOrdersView({
         <div className="space-y-4">
           {filtered.map((order) => {
             const meta = STATUS_META[order.status];
+            const isSellerDelivery = order.deliveryType === 'seller_delivery' || order.deliveryType === 'delivery';
+            const isBuyerCourier = order.deliveryType === 'buyer_courier';
+            const itemSubtotal =
+              order.subtotal ??
+              order.items.reduce((s, it) => s + it.price * it.qty, 0);
+            const shippingFee = order.shippingFee ?? 0;
+            const hasPin = typeof order.deliveryLat === 'number' && typeof order.deliveryLng === 'number';
+            const mapsUrl = hasPin
+              ? buildGoogleMapsPinUrl(order.deliveryLat as number, order.deliveryLng as number)
+              : '';
+            const paymentLabel =
+              order.paymentMethod === 'cash_pickup'
+                ? 'Cash di Toko'
+                : order.paymentMethod === 'transfer'
+                  ? 'Transfer Bank'
+                  : order.paymentMethod === 'cod'
+                    ? 'COD (Lama)'
+                    : 'QRIS';
+
             const waNumber = sanitizeWaPhone(order.customerPhone);
-            const waMessage = encodeURIComponent(
-              `Halo ${order.customerName}, kami dari BuyaNoor mengonfirmasi pesanan #${order.orderNumber} sebesar ${formatRp(order.total)}.`
-            );
+            const waLines = [
+              `Halo ${order.customerName}, kami dari ${storeConfig.storeName} mengonfirmasi pesanan #${order.orderNumber}.`,
+              `Subtotal Produk: ${formatRp(itemSubtotal)}`,
+            ];
+            if (isSellerDelivery) {
+              waLines.push(
+                `Ongkos Kirim${order.distanceKm ? ` (${order.distanceKm} km)` : ''}: ${formatRp(shippingFee)}${order.shippingConfirmed ? ' (Final)' : ' (Estimasi)'}`
+              );
+            }
+            waLines.push(`Total Tagihan: ${formatRp(order.total)}`);
+            waLines.push(`Metode: ${paymentLabel}`);
+            if (order.paymentMethod === 'transfer' && hasBankInfo) {
+              waLines.push(
+                `Transfer ke: ${storeConfig.bankName} ${storeConfig.bankAccountNumber}${storeConfig.bankAccountHolder ? ` a.n. ${storeConfig.bankAccountHolder}` : ''}`
+              );
+            }
+            if (mapsUrl) {
+              waLines.push(`Titik Pengantaran: ${mapsUrl}`);
+            }
+            const waMessage = encodeURIComponent(waLines.join('\n'));
             const isBusy = busyId === order.id;
 
             return (
@@ -109,7 +181,7 @@ export function OnlineOrdersView({
                 className="bg-white border border-[#EAE0D2] rounded-2xl p-5 space-y-4"
               >
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b border-[#F3ECE1] pb-3.5">
-                  <div>
+                  <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2 text-xs">
                       <span className="font-mono font-bold text-[#231A16]">
                         #{order.orderNumber}
@@ -121,26 +193,64 @@ export function OnlineOrdersView({
                         {formatDateTime(order.createdAt)}
                       </span>
                     </div>
-                    <h3 className="font-semibold text-base text-[#231A16] mt-1">
+                    <h3 className="font-semibold text-base text-[#231A16]">
                       {order.customerName}{' '}
                       <span className="font-normal text-sm text-[#6B5B53]">
                         ({order.customerPhone})
                       </span>
                     </h3>
-                    <p className="text-xs text-[#6B5B53] mt-0.5">
-                      {order.deliveryType === 'delivery'
-                        ? `Antar ke: ${order.address || '-'}`
-                        : 'Ambil di toko'}
+                    <p className="text-xs text-[#6B5B53]">
+                      {isSellerDelivery
+                        ? `Antar oleh Penjual: ${order.address || '-'}`
+                        : isBuyerCourier
+                          ? 'Kurir Diatur Pembeli (Pickup di Toko)'
+                          : 'Ambil di Toko'}
                       {order.note ? ` · Catatan: ${order.note}` : ''}
                     </p>
+
+                    {isSellerDelivery && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px]">
+                        {order.distanceKm !== undefined && (
+                          <span className="font-semibold text-[#9C5312] tabular-nums">
+                            Jarak ±{order.distanceKm} km
+                          </span>
+                        )}
+                        {order.shippingZone && !order.distanceKm && (
+                          <span className="text-[#6B5B53]">{order.shippingZone}</span>
+                        )}
+                        <span
+                          className={`font-semibold ${
+                            order.shippingConfirmed ? 'text-emerald-700' : 'text-amber-700'
+                          }`}
+                        >
+                          {order.shippingConfirmed ? 'Ongkir final' : 'Ongkir estimasi'}
+                        </span>
+                        {mapsUrl && (
+                          <a
+                            href={mapsUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 font-semibold text-sky-800 hover:underline"
+                          >
+                            <MapPin className="w-3 h-3" />
+                            Buka Titik di Maps
+                          </a>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   <div className="sm:text-right shrink-0">
                     <p className="text-xl font-bold text-[#9C5312] tabular-nums">
                       {formatRp(order.total)}
                     </p>
-                    <p className="text-xs text-[#6B5B53]">
-                      {order.paymentMethod.toUpperCase()}
+                    {isSellerDelivery && (
+                      <p className="text-[11px] text-[#6B5B53] tabular-nums">
+                        Produk {formatRp(itemSubtotal)} + Ongkir {formatRp(shippingFee)}
+                      </p>
+                    )}
+                    <p className="text-xs text-[#6B5B53] mt-0.5">
+                      {paymentLabel}
                       {order.stockDeducted ? ' · Stok terpotong' : ''}
                     </p>
                   </div>
@@ -162,6 +272,56 @@ export function OnlineOrdersView({
                     </div>
                   ))}
                 </div>
+
+                {/* Koreksi Ongkir Riil (khusus Antar oleh Penjual) */}
+                {isSellerDelivery && order.status !== 'completed' && order.status !== 'cancelled' && (
+                  <div className="bg-[#FDFBF7] border border-[#EAE0D2] rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    {editingShippingId === order.id ? (
+                      <div className="flex flex-wrap items-center gap-2 w-full">
+                        <span className="font-medium text-[#231A16]">Ongkir Riil (Rp):</span>
+                        <input
+                          type="number"
+                          min={0}
+                          step={1000}
+                          value={shippingInput}
+                          onChange={(e) => setShippingInput(Number(e.target.value) || 0)}
+                          className="w-32 rounded-lg border border-[#E2D6C5] bg-white px-2.5 py-1.5 text-xs font-semibold tabular-nums outline-none focus:border-[#C26D1F]"
+                        />
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => saveShipping(order)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          Simpan Ongkir
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingShippingId(null)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#EAE0D2] bg-white text-[#6B5B53] cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          Batal
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <span className="text-[#6B5B53]">
+                          Sesuaikan tarif kurir riil sebelum menagih total final via WhatsApp.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => startEditShipping(order)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#EAE0D2] bg-white hover:bg-[#F7F1E7] text-[#231A16] font-semibold cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5 text-[#C26D1F]" />
+                          Atur / Koreksi Ongkir
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
 
                 {/* Tombol aksi */}
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -235,6 +395,8 @@ export function OnlineOrdersView({
                           date: formatDateTime(order.createdAt),
                           customerName: order.customerName,
                           items: order.items,
+                          subtotal: itemSubtotal,
+                          shippingFee: isSellerDelivery ? shippingFee : 0,
                           total: order.total,
                           paymentMethod: order.paymentMethod,
                           statusLabel: meta.label.toUpperCase(),
