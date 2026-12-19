@@ -6,6 +6,7 @@ import {
   type User,
 } from 'firebase/auth';
 import {
+  arrayUnion,
   collection,
   deleteDoc,
   doc,
@@ -46,7 +47,7 @@ import {
   testConnection,
 } from './lib/firebase';
 import { seedInitialStoreData } from './lib/seed';
-import { formatRp, getLocalDateKey, playSoftChime, slugId } from './lib/format';
+import { formatRp, getLocalDateKey, playSoftChime, slugId, toDateObj } from './lib/format';
 import { DEFAULT_SHIPPING_ZONES, emailToKey } from './lib/shipping';
 import { BAKERY_ASSETS, getDefaultImageByCategory } from './data/assets';
 import {
@@ -499,25 +500,47 @@ export default function App() {
       )
     );
 
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(50)),
-        (snap) => {
-          setNotifications(
-            snap.docs.map((d) => ({
-              id: d.id,
-              ...(d.data() as Omit<NotificationItem, 'id'>),
-            }))
-          );
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'notifications')
-      )
-    );
-
     return () => {
       unsubs.forEach((fn) => fn());
     };
   }, [authReady, isStaff, privateSettings.soundEnabled, showToast]);
+
+  // Role-scoped real-time notifications listener (Kasir strictly blocked from BMHP at query & rules level)
+  useEffect(() => {
+    if (!authReady || !isStaff) {
+      setNotifications([]);
+      return;
+    }
+
+    const q = isAdminKasir
+      ? query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(50))
+      : query(
+          collection(db, 'notifications'),
+          where('type', 'in', ['online_order', 'pos_sale', 'product_low', 'product_out']),
+          limit(60)
+        );
+
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<NotificationItem, 'id'>),
+        }));
+        if (!isAdminKasir) {
+          list.sort(
+            (a, b) =>
+              (toDateObj(b.createdAt)?.getTime() || 0) -
+              (toDateObj(a.createdAt)?.getTime() || 0)
+          );
+        }
+        setNotifications(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'notifications')
+    );
+
+    return unsub;
+  }, [authReady, isStaff, isAdminKasir]);
 
   // Admin & Admin Kasir listeners (strictly blocked from Kasir)
   useEffect(() => {
@@ -776,6 +799,7 @@ export default function App() {
         await setDoc(doc(db, 'notifications', notifId), {
           ...payload,
           isRead: false,
+          readBy: [],
           createdAt: serverTimestamp(),
         });
       } catch (err) {
@@ -798,33 +822,80 @@ export default function App() {
     }
   };
 
-  // Handlers: Notifications
+  // Handlers: Notifications (per-user readBy + Admin/AdminKasir manual delete)
+  const currentUserEmailKey = activeUserEmail ? emailToKey(activeUserEmail) : '';
+
+  const isNotifReadByCurrentUser = useCallback(
+    (n: NotificationItem): boolean => {
+      if (Array.isArray(n.readBy)) {
+        return currentUserEmailKey ? n.readBy.includes(currentUserEmailKey) : Boolean(n.isRead);
+      }
+      return Boolean(n.isRead);
+    },
+    [currentUserEmailKey]
+  );
+
   const handleMarkNotifRead = async (id: string) => {
+    if (!currentUserEmailKey) return;
     try {
-      await updateDoc(doc(db, 'notifications', id), { isRead: true });
+      await updateDoc(doc(db, 'notifications', id), {
+        readBy: arrayUnion(currentUserEmailKey),
+      });
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `notifications/${id}`);
     }
   };
 
   const handleMarkAllNotifRead = async () => {
-    const unread = notifications.filter((n) => !n.isRead);
+    if (!currentUserEmailKey) return;
+    const unread = notifications.filter((n) => !isNotifReadByCurrentUser(n));
     if (unread.length === 0) return;
     try {
       const batch = writeBatch(db);
       unread.forEach((n) => {
-        batch.update(doc(db, 'notifications', n.id), { isRead: true });
+        batch.update(doc(db, 'notifications', n.id), {
+          readBy: arrayUnion(currentUserEmailKey),
+        });
       });
       await batch.commit();
-      showToast('Semua notifikasi ditandai dibaca.');
+      showToast('Semua notifikasi ditandai sudah dibaca untuk akun ini.');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, 'notifications');
     }
   };
 
+  const handleDeleteNotif = async (id: string) => {
+    if (!isAdminKasir) return;
+    try {
+      await deleteDoc(doc(db, 'notifications', id));
+      showToast('Notifikasi dihapus.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `notifications/${id}`);
+    }
+  };
+
+  const handleClearReadNotifs = async (targetIds?: string[]) => {
+    if (!isAdminKasir) return;
+    const readItems =
+      targetIds && targetIds.length > 0
+        ? notifications.filter((n) => targetIds.includes(n.id))
+        : notifications.filter((n) => isNotifReadByCurrentUser(n));
+    if (readItems.length === 0) return;
+    try {
+      const batch = writeBatch(db);
+      readItems.forEach((n) => {
+        batch.delete(doc(db, 'notifications', n.id));
+      });
+      await batch.commit();
+      showToast(`${readItems.length} notifikasi yang sudah dibaca berhasil dihapus.`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, 'notifications');
+    }
+  };
+
   const handleNotifNavigate = (tab: NotificationTargetTab) => {
     if (tab === 'orders') setActiveTab('orders');
-    else if (userRole === 'kasir') setActiveTab('pos');
+    else if (tab === 'pos' || userRole === 'kasir') setActiveTab('pos');
     else if (tab === 'stock-products') {
       setActiveTab('stock');
       setStockSubTab('products');
@@ -1447,6 +1518,14 @@ export default function App() {
         });
       });
 
+      await pushStockNotification({
+        type: 'pos_sale',
+        title: `Transaksi POS #${orderNumber}`,
+        message: `${payload.customerName} (${formatRp(payload.total)}) oleh ${activeUserName}.`,
+        targetTab: 'pos',
+        targetId: txId,
+      });
+
       for (const a of lowAlerts) {
         await pushStockNotification({
           type: a.nextStock === 0 ? 'product_out' : 'product_low',
@@ -1967,6 +2046,7 @@ export default function App() {
         targetTab: 'orders',
         targetId: orderId,
         isRead: false,
+        readBy: [],
         createdAt: serverTimestamp(),
       });
       await batch.commit();
@@ -2822,8 +2902,13 @@ export default function App() {
               </button>
               <NotificationBell
                 notifications={notifications}
+                userRole={userRole}
+                currentEmailKey={currentUserEmailKey}
+                canDelete={isAdminKasir}
                 onMarkRead={handleMarkNotifRead}
                 onMarkAllRead={handleMarkAllNotifRead}
+                onDelete={handleDeleteNotif}
+                onClearRead={handleClearReadNotifs}
                 onNavigate={handleNotifNavigate}
               />
             </div>

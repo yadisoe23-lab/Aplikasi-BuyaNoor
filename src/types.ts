@@ -162,6 +162,7 @@ export interface TransactionRecord {
 
 export type NotificationType =
   | 'online_order'
+  | 'pos_sale'
   | 'product_low'
   | 'product_out'
   | 'bmhp_low'
@@ -169,6 +170,7 @@ export type NotificationType =
 
 export type NotificationTargetTab =
   | 'orders'
+  | 'pos'
   | 'stock-products'
   | 'stock-bmhp'
   | 'dashboard';
@@ -181,6 +183,7 @@ export interface NotificationItem {
   targetTab: NotificationTargetTab;
   targetId: string;
   isRead: boolean;
+  readBy?: string[];
   createdAt?: Timestamp | null;
 }
 

@@ -243,14 +243,15 @@ service cloud.firestore {
         'type', 'title', 'message', 'targetTab', 'targetId', 'isRead', 'createdAt'
       ])
       && data.keys().hasOnly([
-        'type', 'title', 'message', 'targetTab', 'targetId', 'isRead', 'createdAt'
+        'type', 'title', 'message', 'targetTab', 'targetId', 'isRead', 'readBy', 'createdAt'
       ])
-      && data.type in ['online_order', 'product_low', 'product_out', 'bmhp_low', 'bmhp_out']
+      && data.type in ['online_order', 'pos_sale', 'product_low', 'product_out', 'bmhp_low', 'bmhp_out']
       && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
       && data.message is string && data.message.size() >= 1 && data.message.size() <= 300
-      && data.targetTab in ['orders', 'stock-products', 'stock-bmhp', 'dashboard']
+      && data.targetTab in ['orders', 'pos', 'stock-products', 'stock-bmhp', 'dashboard']
       && data.targetId is string && isValidId(data.targetId)
       && data.isRead is bool
+      && (!('readBy' in data) || (data.readBy is list && data.readBy.size() <= 50 && (data.readBy.size() == 0 || data.readBy[0] is string)))
       && isValidTimestamp(data.createdAt);
     }
 
@@ -470,24 +471,38 @@ service cloud.firestore {
       allow delete: if isValidId(txId) && isAdminKasir();
     }
 
-    // Notifications: staff reads/marks read/creates stock alerts; public creates online_order alert atomically; Admin/AdminKasir delete
+    // Notifications: Kasir blocked from BMHP alerts; per-user append-only readBy; Admin/AdminKasir delete
     match /notifications/{notifId} {
-      allow get: if isValidId(notifId) && isStaff();
-      allow list: if isStaff();
-      allow create: if isValidId(notifId) && isValidNotification(incoming()) && incoming().createdAt == request.time && (
-        isStaff() ||
-        (
-          incoming().type == 'online_order' &&
-          incoming().targetTab == 'orders' &&
-          incoming().isRead == false &&
-          existsAfter(/databases/$(database)/documents/orders/$(incoming().targetId))
-        )
+      allow get: if isValidId(notifId) && (
+        isAdminKasir() ||
+        (isStaff() && existing().type in ['online_order', 'pos_sale', 'product_low', 'product_out'])
       );
+      allow list: if isAdminKasir() || (
+        isStaff() && resource.data.type in ['online_order', 'pos_sale', 'product_low', 'product_out']
+      );
+      allow create: if isValidId(notifId)
+        && isValidNotification(incoming())
+        && incoming().createdAt == request.time
+        && (!('readBy' in incoming()) || incoming().readBy.size() == 0)
+        && (
+          isStaff() ||
+          (
+            incoming().type == 'online_order' &&
+            incoming().targetTab == 'orders' &&
+            incoming().isRead == false &&
+            existsAfter(/databases/$(database)/documents/orders/$(incoming().targetId))
+          )
+        );
       allow update: if isValidId(notifId)
         && isStaff()
+        && (isAdminKasir() || existing().type in ['online_order', 'pos_sale', 'product_low', 'product_out'])
         && isValidNotification(incoming())
         && incoming().createdAt == existing().createdAt
-        && incoming().diff(existing()).affectedKeys().hasOnly(['isRead']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['readBy'])
+        && incoming().readBy is list
+        && incoming().readBy.size() <= 50
+        && incoming().readBy.hasAll(existing().get('readBy', []))
+        && incoming().readBy.removeAll(existing().get('readBy', [])).hasOnly([myEmailKey()]);
       allow delete: if isValidId(notifId) && isAdminKasir();
     }
 

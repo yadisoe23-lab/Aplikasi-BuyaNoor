@@ -148,15 +148,16 @@
     },
     "NotificationItem": {
       "title": "NotificationItem",
-      "description": "Notifikasi real-time staf untuk pesanan online baru dan peringatan stok produk/BMHP.",
+      "description": "Notifikasi real-time staf untuk pesanan online baru, transaksi POS offline, dan peringatan stok produk/BMHP dengan status baca per akun.",
       "type": "object",
       "properties": {
-        "type": { "type": "string", "enum": ["online_order", "product_low", "product_out", "bmhp_low", "bmhp_out"] },
+        "type": { "type": "string", "enum": ["online_order", "pos_sale", "product_low", "product_out", "bmhp_low", "bmhp_out"] },
         "title": { "type": "string", "minLength": 1, "maxLength": 120 },
         "message": { "type": "string", "minLength": 1, "maxLength": 300 },
-        "targetTab": { "type": "string", "enum": ["orders", "stock-products", "stock-bmhp", "dashboard"] },
+        "targetTab": { "type": "string", "enum": ["orders", "pos", "stock-products", "stock-bmhp", "dashboard"] },
         "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "isRead": { "type": "boolean" },
+        "readBy": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["type", "title", "message", "targetTab", "targetId", "isRead", "createdAt"]
