@@ -137,6 +137,8 @@ export function StorefrontView({
   const [address, setAddress] = useState('');
   const [note, setNote] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<OnlinePaymentMethod>('qris');
+  const [paymentConfirmed, setPaymentConfirmed] = useState(false);
+  const [showStaticCheckoutQris, setShowStaticCheckoutQris] = useState(false);
 
   // Pengiriman peta & zona cadangan
   const hasStoreCoords =
@@ -172,6 +174,7 @@ export function StorefrontView({
   const [downloadingQris, setDownloadingQris] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [confirmed, setConfirmed] = useState<ConfirmedState | null>(null);
+  const checkoutQrRef = useRef<HTMLDivElement | null>(null);
   const confirmedQrRef = useRef<HTMLDivElement | null>(null);
   const trackQrRef = useRef<HTMLDivElement | null>(null);
 
@@ -336,6 +339,15 @@ export function StorefrontView({
 
   const checkoutTotal = subtotal + estimatedShippingFee;
 
+  useEffect(() => {
+    setPaymentConfirmed(false);
+  }, [paymentMethod, checkoutTotal, deliveryType, cart.length]);
+
+  const checkoutDynamicQris = useMemo(() => {
+    if (!drawerOpen || confirmed || paymentMethod !== 'qris' || checkoutTotal <= 0) return null;
+    return buildDynamicQris(config.qrisPayload, checkoutTotal);
+  }, [drawerOpen, confirmed, paymentMethod, config.qrisPayload, checkoutTotal]);
+
   const hasBankInfo = Boolean(config.bankName && config.bankAccountNumber);
 
   const handleRouteDistance = useCallback(
@@ -427,6 +439,7 @@ export function StorefrontView({
 
   const handleCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!paymentConfirmed) return;
     if (cart.length === 0 || !customerName.trim() || !customerPhone.trim()) return;
     if (deliveryType === 'seller_delivery' && !address.trim()) return;
 
@@ -495,6 +508,8 @@ export function StorefrontView({
         setNote('');
         setPickedLoc(null);
         setRouteInfo(null);
+        setPaymentConfirmed(false);
+        setShowStaticCheckoutQris(false);
       }
     } finally {
       setSubmitting(false);
@@ -832,7 +847,7 @@ export function StorefrontView({
                   </p>
                   {confirmed.deliveryType === 'seller_delivery' && (
                     <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 mt-2">
-                      Penjual akan memeriksa ongkir riil kurir sebelum Anda menyelesaikan pembayaran.
+                      Ongkir di atas adalah estimasi. Jika ada selisih dengan ongkir riil kurir, penjual akan mengonfirmasi via WhatsApp.
                     </p>
                   )}
                 </div>
@@ -1217,7 +1232,7 @@ export function StorefrontView({
                             )}
 
                             <p className="text-[11px] text-[#6B5B53]">
-                              Estimasi ongkir sementara. Penjual dapat menyesuaikan ongkir riil sesuai tarif kurir sebelum Anda membayar.
+                              Estimasi ongkir sementara. Jika ada selisih dengan ongkir riil kurir, penjual akan mengonfirmasi melalui WhatsApp.
                             </p>
                           </div>
                         )}
@@ -1249,10 +1264,89 @@ export function StorefrontView({
                             ))}
                           </div>
 
+                          {paymentMethod === 'qris' && (
+                            <div className="mt-2.5 rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] p-3.5 flex flex-col items-center gap-2.5 text-center">
+                              <p className="text-xs font-semibold text-[#231A16]">
+                                {checkoutDynamicQris && !showStaticCheckoutQris
+                                  ? 'Scan QRIS Dinamis Sebelum Kirim Pesanan'
+                                  : 'Scan QRIS Sebelum Kirim Pesanan'}
+                              </p>
+                              <div ref={checkoutQrRef} className="inline-flex justify-center">
+                                {checkoutDynamicQris && !showStaticCheckoutQris ? (
+                                  <div className="bg-white p-2.5 rounded-xl border border-[#EAE0D2]">
+                                    <QRCodeSVG value={checkoutDynamicQris} size={172} level="M" />
+                                  </div>
+                                ) : config.qrisImageUrl ? (
+                                  <img
+                                    src={config.qrisImageUrl}
+                                    alt={`QRIS resmi ${config.storeName}`}
+                                    className="w-48 h-auto max-h-60 object-contain rounded-xl bg-white p-2 border border-[#EAE0D2]"
+                                  />
+                                ) : (
+                                  <div className="bg-white p-2.5 rounded-xl border border-[#EAE0D2]">
+                                    <QRCodeSVG
+                                      value={`QRIS|${config.storeName.toUpperCase()}|AMT:${checkoutTotal}`}
+                                      size={164}
+                                      level="M"
+                                    />
+                                  </div>
+                                )}
+                              </div>
+                              <p className="text-[11px] font-semibold text-[#9C5312] tabular-nums">
+                                Nominal Bayar: {formatRp(checkoutTotal)}
+                              </p>
+                              <div className="flex flex-wrap items-center justify-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={downloadingQris}
+                                  onClick={() =>
+                                    void handleDownloadQrisPng({
+                                      container: checkoutQrRef.current,
+                                      useStaticImg: Boolean(
+                                        (!checkoutDynamicQris || showStaticCheckoutQris) &&
+                                          config.qrisImageUrl
+                                      ),
+                                      orderNumber: 'CHECKOUT',
+                                      amount: checkoutTotal,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-[#EAE0D2] hover:bg-[#F7F1E7] text-[11px] font-semibold text-[#231A16] cursor-pointer"
+                                >
+                                  <Download className="w-3 h-3 text-[#C26D1F]" />
+                                  {downloadingQris ? 'Menyiapkan...' : 'Download QRIS'}
+                                </button>
+                                {checkoutDynamicQris && config.qrisImageUrl && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setShowStaticCheckoutQris((v) => !v)}
+                                    className="text-[11px] font-semibold text-[#9C5312] underline cursor-pointer"
+                                  >
+                                    {showStaticCheckoutQris
+                                      ? 'Gunakan QRIS Dinamis'
+                                      : 'Lihat QRIS Statis'}
+                                  </button>
+                                )}
+                              </div>
+                              <p className="text-[11px] text-[#6B5B53]">
+                                {checkoutDynamicQris && !showStaticCheckoutQris
+                                  ? `Nominal ${formatRp(checkoutTotal)} otomatis terisi saat dipindai.`
+                                  : `Bayar tepat sebesar ${formatRp(checkoutTotal)}, lalu centang konfirmasi di bawah.`}
+                              </p>
+                              {deliveryType === 'seller_delivery' && (
+                                <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 w-full">
+                                  Ongkir di atas adalah estimasi. Selisih ongkir riil akan dikonfirmasi penjual via WhatsApp.
+                                </p>
+                              )}
+                            </div>
+                          )}
+
                           {paymentMethod === 'transfer' && (
                             <div className="mt-2.5 space-y-2 rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] px-3 py-2.5 text-[11px]">
-                              {hasBankInfo && (
-                                <div className="flex items-center justify-between gap-2">
+                              <p className="font-semibold text-[#231A16] tabular-nums">
+                                Transfer Tepat Sebesar: <span className="text-[#9C5312]">{formatRp(checkoutTotal)}</span>
+                              </p>
+                              {hasBankInfo ? (
+                                <div className="flex items-center justify-between gap-2 bg-white border border-[#EAE0D2] rounded-lg px-2.5 py-2">
                                   <div className="min-w-0">
                                     <span className="font-semibold text-[#231A16]">{config.bankName}</span>{' '}
                                     <span className="font-mono font-bold text-[#9C5312]">{config.bankAccountNumber}</span>
@@ -1263,15 +1357,24 @@ export function StorefrontView({
                                   <button
                                     type="button"
                                     onClick={handleCopyBank}
-                                    className="px-2 py-1 rounded-lg bg-white border border-[#EAE0D2] font-semibold cursor-pointer shrink-0"
+                                    className="px-2 py-1 rounded-lg bg-[#FDFBF7] border border-[#EAE0D2] font-semibold cursor-pointer shrink-0"
                                   >
                                     {copiedBank ? 'Tersalin' : 'Salin'}
                                   </button>
                                 </div>
+                              ) : (
+                                <p className="text-[#6B5B53]">
+                                  Rekening bank belum diatur. Silakan hubungi WhatsApp toko untuk informasi rekening.
+                                </p>
                               )}
                               <p className="text-[#9C5312] font-medium">
-                                Silahkan kirim bukti transfer dan konfirmasi via WhatsApp.
+                                Lakukan transfer sesuai nominal, centang konfirmasi di bawah, lalu kirim bukti transfer via WhatsApp.
                               </p>
+                              {deliveryType === 'seller_delivery' && (
+                                <p className="text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                                  Ongkir di atas adalah estimasi. Selisih ongkir riil akan dikonfirmasi penjual via WhatsApp.
+                                </p>
+                              )}
                             </div>
                           )}
                         </div>
@@ -1300,12 +1403,31 @@ export function StorefrontView({
                       </span>
                       <span className="text-xl font-bold text-[#9C5312] tabular-nums">{formatRp(checkoutTotal)}</span>
                     </div>
+                    <label className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2.5 text-[11px] text-[#231A16] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={paymentConfirmed}
+                        onChange={(e) => setPaymentConfirmed(e.target.checked)}
+                        className="w-4 h-4 accent-[#C26D1F] rounded mt-0.5 shrink-0 cursor-pointer"
+                      />
+                      <span className="leading-relaxed">
+                        Saya sudah melakukan pembayaran sesuai nominal melalui{' '}
+                        <strong className="font-semibold">
+                          {paymentMethod === 'qris' ? 'QRIS' : 'Transfer Bank'}
+                        </strong>{' '}
+                        di atas.
+                      </span>
+                    </label>
                     <button
                       type="submit"
-                      disabled={submitting || !config.isStoreOpen}
-                      className="w-full py-3 rounded-xl bg-[#C26D1F] hover:bg-[#9C5312] disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer"
+                      disabled={submitting || !config.isStoreOpen || !paymentConfirmed}
+                      className="w-full py-3 rounded-xl bg-[#C26D1F] hover:bg-[#9C5312] disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold transition-colors cursor-pointer"
                     >
-                      {submitting ? 'Mengirim Pesanan...' : 'Kirim Pesanan Sekarang'}
+                      {submitting
+                        ? 'Mengirim Pesanan...'
+                        : !paymentConfirmed
+                          ? 'Centang Konfirmasi Bayar untuk Kirim'
+                          : 'Kirim Pesanan Sekarang'}
                     </button>
                   </div>
                 )}

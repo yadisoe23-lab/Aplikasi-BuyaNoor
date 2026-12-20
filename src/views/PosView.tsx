@@ -69,7 +69,10 @@ export function PosView({
   const [customerName, setCustomerName] = useState('');
   const [cart, setCart] = useState<OrderItem[]>([]);
   const [qrisOpen, setQrisOpen] = useState(false);
+  const [cashOpen, setCashOpen] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
+  const [cashReceived, setCashReceived] = useState('');
+  const [paymentVerified, setPaymentVerified] = useState(false);
   const [copiedBank, setCopiedBank] = useState(false);
   const [showStaticQris, setShowStaticQris] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -100,6 +103,18 @@ export function PosView({
 
   const cartTotal = cart.reduce((s, i) => s + i.price * i.qty, 0);
   const cartCount = cart.reduce((s, i) => s + i.qty, 0);
+
+  useEffect(() => {
+    setPaymentVerified(false);
+  }, [cart, cartTotal]);
+
+  const parsedCashReceived = cashReceived.trim() === '' ? null : Number(cashReceived);
+  const isCashInsufficient =
+    parsedCashReceived !== null && Number.isFinite(parsedCashReceived) && parsedCashReceived < cartTotal;
+  const cashChange =
+    parsedCashReceived !== null && Number.isFinite(parsedCashReceived)
+      ? parsedCashReceived - cartTotal
+      : 0;
 
   const dynamicQrisString = useMemo(() => {
     if (!qrisOpen || cartTotal <= 0) return null;
@@ -164,7 +179,10 @@ export function PosView({
         setCart([]);
         setCustomerName('');
         setQrisOpen(false);
+        setCashOpen(false);
         setTransferOpen(false);
+        setCashReceived('');
+        setPaymentVerified(false);
         setShowStaticQris(false);
         onOpenReceipt(receipt);
       } else {
@@ -482,6 +500,7 @@ export function PosView({
               disabled={cart.length === 0 || submitting}
               onClick={() => {
                 setShowStaticQris(false);
+                setPaymentVerified(false);
                 setQrisOpen(true);
               }}
               className="w-full py-3 px-4 rounded-xl bg-[#C26D1F] hover:bg-[#9C5312] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
@@ -494,7 +513,11 @@ export function PosView({
               <button
                 type="button"
                 disabled={cart.length === 0 || submitting}
-                onClick={() => handleCheckout('tunai')}
+                onClick={() => {
+                  setCashReceived('');
+                  setPaymentVerified(false);
+                  setCashOpen(true);
+                }}
                 className="py-2.5 px-3 rounded-xl border border-[#EAE0D2] hover:bg-[#F7F1E7] disabled:opacity-50 text-[#231A16] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
               >
                 <Banknote className="w-3.5 h-3.5" />
@@ -503,7 +526,10 @@ export function PosView({
               <button
                 type="button"
                 disabled={cart.length === 0 || submitting}
-                onClick={() => setTransferOpen(true)}
+                onClick={() => {
+                  setPaymentVerified(false);
+                  setTransferOpen(true);
+                }}
                 className="py-2.5 px-3 rounded-xl border border-[#EAE0D2] hover:bg-[#F7F1E7] disabled:opacity-50 text-[#231A16] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
               >
                 <Landmark className="w-3.5 h-3.5" />
@@ -532,15 +558,27 @@ export function PosView({
               <h3 className="font-display text-lg font-semibold text-[#231A16]">
                 Pembayaran QRIS
               </h3>
-              <button type="button" onClick={() => setQrisOpen(false)} className="text-[#6B5B53] hover:text-[#231A16] cursor-pointer">
+              <button
+                type="button"
+                onClick={() => {
+                  setQrisOpen(false);
+                  setPaymentVerified(false);
+                }}
+                className="text-[#6B5B53] hover:text-[#231A16] cursor-pointer"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             <div className="bg-[#FDFBF7] border border-[#EAE0D2] rounded-xl p-3">
-              <p className="text-xs text-[#6B5B53]">Total Pembayaran</p>
+              <p className="text-xs text-[#6B5B53] tabular-nums">
+                Total Pembayaran ({cartCount} item)
+              </p>
               <p className="text-2xl font-bold text-[#9C5312] tabular-nums mt-0.5">
                 {formatRp(cartTotal)}
+              </p>
+              <p className="text-[11px] text-[#6B5B53] truncate mt-1">
+                {customerName.trim() || 'Pelanggan Umum'} · {cart.map((i) => `${i.name} (${i.qty}x)`).join(', ')}
               </p>
             </div>
 
@@ -592,15 +630,28 @@ export function PosView({
                   : 'Unggah gambar QRIS asli merchant Anda di tab Pengaturan agar pembayaran masuk langsung ke rekening toko.'}
             </p>
 
+            <label className="flex items-start gap-2.5 text-left bg-emerald-50/70 border border-emerald-200 rounded-xl p-3 text-xs text-[#231A16] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={paymentVerified}
+                onChange={(e) => setPaymentVerified(e.target.checked)}
+                className="w-4 h-4 accent-emerald-700 rounded mt-0.5 shrink-0 cursor-pointer"
+              />
+              <span className="leading-relaxed">
+                Saya sudah memverifikasi dana QRIS masuk sebesar{' '}
+                <strong className="font-semibold tabular-nums">{formatRp(cartTotal)}</strong>.
+              </span>
+            </label>
+
             <div className="space-y-2">
               <button
                 type="button"
-                disabled={submitting}
+                disabled={submitting || !paymentVerified}
                 onClick={() => handleCheckout('qris')}
-                className="w-full py-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                className="w-full py-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
               >
                 <CheckCircle2 className="w-4 h-4" />
-                {submitting ? 'Memproses...' : 'Konfirmasi Lunas & Cetak Struk'}
+                {submitting ? 'Memproses...' : 'Ya, Selesaikan & Cetak Struk'}
               </button>
               <button
                 type="button"
@@ -626,7 +677,10 @@ export function PosView({
               </h3>
               <button
                 type="button"
-                onClick={() => setTransferOpen(false)}
+                onClick={() => {
+                  setTransferOpen(false);
+                  setPaymentVerified(false);
+                }}
                 className="text-[#6B5B53] hover:text-[#231A16] cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -634,9 +688,14 @@ export function PosView({
             </div>
 
             <div className="bg-[#FDFBF7] border border-[#EAE0D2] rounded-xl p-3">
-              <p className="text-xs text-[#6B5B53]">Nominal Transfer</p>
+              <p className="text-xs text-[#6B5B53] tabular-nums">
+                Nominal Transfer ({cartCount} item)
+              </p>
               <p className="text-2xl font-bold text-[#9C5312] tabular-nums mt-0.5">
                 {formatRp(cartTotal)}
+              </p>
+              <p className="text-[11px] text-[#6B5B53] truncate mt-1">
+                {customerName.trim() || 'Pelanggan Umum'} · {cart.map((i) => `${i.name} (${i.qty}x)`).join(', ')}
               </p>
             </div>
 
@@ -675,23 +734,140 @@ export function PosView({
               )}
             </div>
 
-            <p className="text-xs text-[#6B5B53]">
-              Minta pelanggan menunjukkan bukti transfer berhasil sesuai nominal di atas sebelum menekan tombol konfirmasi lunas.
-            </p>
+            <label className="flex items-start gap-2.5 text-left bg-emerald-50/70 border border-emerald-200 rounded-xl p-3 text-xs text-[#231A16] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={paymentVerified}
+                onChange={(e) => setPaymentVerified(e.target.checked)}
+                className="w-4 h-4 accent-emerald-700 rounded mt-0.5 shrink-0 cursor-pointer"
+              />
+              <span className="leading-relaxed">
+                Saya sudah memverifikasi bukti transfer masuk sebesar{' '}
+                <strong className="font-semibold tabular-nums">{formatRp(cartTotal)}</strong>.
+              </span>
+            </label>
 
             <div className="space-y-2">
               <button
                 type="button"
-                disabled={submitting}
+                disabled={submitting || !paymentVerified}
                 onClick={() => handleCheckout('transfer')}
-                className="w-full py-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                className="w-full py-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
               >
                 <CheckCircle2 className="w-4 h-4" />
-                {submitting ? 'Memproses...' : 'Konfirmasi Lunas & Cetak Struk'}
+                {submitting ? 'Memproses...' : 'Ya, Selesaikan & Cetak Struk'}
               </button>
               <button
                 type="button"
                 onClick={() => openDraftReceipt('transfer')}
+                className="w-full py-2.5 rounded-xl border border-[#EAE0D2] bg-white hover:bg-[#F7F1E7] text-[#231A16] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Receipt className="w-3.5 h-3.5" />
+                Cetak / Preview Draft Struk
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Cash / Tunai */}
+      {cashOpen && (
+        <div className="fixed inset-0 z-[70] bg-[#231A16]/50 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div className="bg-white border border-[#EAE0D2] rounded-2xl max-w-sm w-full p-6 text-center space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-lg font-semibold text-[#231A16] inline-flex items-center gap-2">
+                <Banknote className="w-4 h-4 text-[#C26D1F]" />
+                Pembayaran Cash / Tunai
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setCashOpen(false);
+                  setCashReceived('');
+                  setPaymentVerified(false);
+                }}
+                className="text-[#6B5B53] hover:text-[#231A16] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-[#FDFBF7] border border-[#EAE0D2] rounded-xl p-3">
+              <p className="text-xs text-[#6B5B53] tabular-nums">
+                Total Tagihan ({cartCount} item)
+              </p>
+              <p className="text-2xl font-bold text-[#9C5312] tabular-nums mt-0.5">
+                {formatRp(cartTotal)}
+              </p>
+              <p className="text-[11px] text-[#6B5B53] truncate mt-1">
+                {customerName.trim() || 'Pelanggan Umum'} · {cart.map((i) => `${i.name} (${i.qty}x)`).join(', ')}
+              </p>
+            </div>
+
+            <div className="bg-[#FDFBF7] border border-[#EAE0D2] rounded-xl p-3.5 text-left space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="pos-cash-received" className="text-xs font-semibold text-[#231A16]">
+                  Uang Diterima (opsional)
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setCashReceived(String(cartTotal))}
+                  className="text-[11px] font-semibold text-[#9C5312] hover:underline cursor-pointer"
+                >
+                  Uang Pas
+                </button>
+              </div>
+              <input
+                id="pos-cash-received"
+                type="number"
+                min={0}
+                step={500}
+                inputMode="numeric"
+                value={cashReceived}
+                onChange={(e) => setCashReceived(e.target.value)}
+                placeholder={`Contoh: ${cartTotal}`}
+                className="w-full rounded-xl border border-[#E2D6C5] bg-white px-3 py-2 text-sm font-semibold tabular-nums outline-none focus:border-[#C26D1F]"
+              />
+              {parsedCashReceived !== null && Number.isFinite(parsedCashReceived) && (
+                <div
+                  className={`flex items-center justify-between rounded-lg px-3 py-2 text-xs font-semibold tabular-nums ${
+                    isCashInsufficient
+                      ? 'bg-rose-50 text-[#B91C1C] border border-rose-200'
+                      : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                  }`}
+                >
+                  <span>{isCashInsufficient ? 'Uang kurang' : 'Kembalian'}</span>
+                  <span>{formatRp(Math.abs(cashChange))}</span>
+                </div>
+              )}
+            </div>
+
+            <label className="flex items-start gap-2.5 text-left bg-emerald-50/70 border border-emerald-200 rounded-xl p-3 text-xs text-[#231A16] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={paymentVerified}
+                onChange={(e) => setPaymentVerified(e.target.checked)}
+                className="w-4 h-4 accent-emerald-700 rounded mt-0.5 shrink-0 cursor-pointer"
+              />
+              <span className="leading-relaxed">
+                Saya sudah menerima uang tunai sesuai nominal tagihan sebesar{' '}
+                <strong className="font-semibold tabular-nums">{formatRp(cartTotal)}</strong>.
+              </span>
+            </label>
+
+            <div className="space-y-2">
+              <button
+                type="button"
+                disabled={submitting || !paymentVerified || isCashInsufficient}
+                onClick={() => handleCheckout('tunai')}
+                className="w-full py-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                {submitting ? 'Memproses...' : 'Ya, Selesaikan & Cetak Struk'}
+              </button>
+              <button
+                type="button"
+                onClick={() => openDraftReceipt('tunai')}
                 className="w-full py-2.5 rounded-xl border border-[#EAE0D2] bg-white hover:bg-[#F7F1E7] text-[#231A16] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
               >
                 <Receipt className="w-3.5 h-3.5" />

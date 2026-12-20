@@ -18,6 +18,7 @@ import {
   EyeOff,
   Calendar,
   UserCheck,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   DEFAULT_STORE_ADDRESS,
@@ -30,7 +31,6 @@ import {
 import {
   formatDateTime,
   formatRp,
-  getLocalDateKey,
   sanitizeWaPhone,
   toDateObj,
 } from '../lib/format';
@@ -105,6 +105,9 @@ export function OnlineOrdersView({
   } | null>(null);
   const [restoreStockOnDelete, setRestoreStockOnDelete] = useState(true);
   const [deletingOrders, setDeletingOrders] = useState(false);
+  const [completeModalOrder, setCompleteModalOrder] = useState<OnlineOrder | null>(null);
+  const [completeVerified, setCompleteVerified] = useState(false);
+  const [cancelModalOrder, setCancelModalOrder] = useState<OnlineOrder | null>(null);
 
   const storeAddress = (storeConfig.storeAddressLabel || '').trim() || DEFAULT_STORE_ADDRESS;
 
@@ -120,20 +123,9 @@ export function OnlineOrdersView({
     });
   };
 
-  // Scope orders strictly: Kasir only sees active orders (pending/processing/ready) created today
+  // Kasir dapat melihat semua riwayat pesanan online (tanpa tombol hapus / kontrol hide log)
   const scopedOrders = (() => {
-    if (isKasirOnly) {
-      const todayKey = getLocalDateKey();
-      return orders.filter((o) => {
-        if (o.status !== 'pending' && o.status !== 'processing' && o.status !== 'ready') {
-          return false;
-        }
-        const d = toDateObj(o.createdAt);
-        return d ? getLocalDateKey(d) === todayKey : true;
-      });
-    }
-
-    if (timeFilter === 'all') return orders;
+    if (isKasirOnly || timeFilter === 'all') return orders;
     const now = new Date();
     if (timeFilter === 'today') {
       const start = new Date(now);
@@ -172,11 +164,8 @@ export function OnlineOrdersView({
     });
   })();
 
-  const activeStatusFilter =
-    isKasirOnly && (filter === 'completed' || filter === 'cancelled') ? 'all' : filter;
-
   const matchedByStatus = scopedOrders.filter(
-    (o) => activeStatusFilter === 'all' || o.status === activeStatusFilter
+    (o) => filter === 'all' || o.status === filter
   );
 
   const filtered =
@@ -248,21 +237,14 @@ export function OnlineOrdersView({
 
   const hasBankInfo = Boolean(storeConfig.bankName && storeConfig.bankAccountNumber);
 
-  const statusTabs = isKasirOnly
-    ? [
-        { id: 'all', label: `Aktif Hari Ini (${scopedOrders.length})` },
-        { id: 'pending', label: `Baru (${countBy('pending')})` },
-        { id: 'processing', label: `Diproses (${countBy('processing')})` },
-        { id: 'ready', label: `Siap (${countBy('ready')})` },
-      ]
-    : [
-        { id: 'all', label: `Semua (${scopedOrders.length})` },
-        { id: 'pending', label: `Baru (${countBy('pending')})` },
-        { id: 'processing', label: `Diproses (${countBy('processing')})` },
-        { id: 'ready', label: `Siap (${countBy('ready')})` },
-        { id: 'completed', label: `Selesai (${countBy('completed')})` },
-        { id: 'cancelled', label: `Batal (${countBy('cancelled')})` },
-      ];
+  const statusTabs = [
+    { id: 'all', label: `Semua (${scopedOrders.length})` },
+    { id: 'pending', label: `Baru (${countBy('pending')})` },
+    { id: 'processing', label: `Diproses (${countBy('processing')})` },
+    { id: 'ready', label: `Siap (${countBy('ready')})` },
+    { id: 'completed', label: `Selesai (${countBy('completed')})` },
+    { id: 'cancelled', label: `Batal (${countBy('cancelled')})` },
+  ];
 
   return (
     <div className="space-y-6">
@@ -270,7 +252,7 @@ export function OnlineOrdersView({
         <div>
           <p className="text-xs font-medium text-[#9C5312]">
             {isKasirOnly
-              ? 'Antrean Pesanan Aktif Hari Ini (Reset Otomatis Besok)'
+              ? 'Pantau & Cek Riwayat Pesanan Online (Hanya Baca untuk Riwayat)'
               : 'Antrean Katalog Online Real-Time'}
           </p>
           <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#231A16] tracking-tight mt-0.5">
@@ -320,7 +302,7 @@ export function OnlineOrdersView({
                   type="button"
                   onClick={() => setFilter(tab.id as 'all' | OrderStatus)}
                   className={`px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors tabular-nums ${
-                    activeStatusFilter === tab.id
+                    filter === tab.id
                       ? 'bg-[#231A16] text-white'
                       : 'bg-white border border-[#EAE0D2] text-[#6B5B53] hover:text-[#231A16]'
                   }`}
@@ -460,12 +442,12 @@ export function OnlineOrdersView({
         <div className="bg-white border border-[#EAE0D2] rounded-2xl p-10 text-center space-y-2">
           <p className="text-sm font-medium text-[#231A16]">
             {isKasirOnly
-              ? 'Belum ada pesanan online aktif untuk hari ini.'
+              ? 'Belum ada pesanan online pada kategori ini.'
               : 'Belum ada pesanan pada kategori & rentang waktu ini.'}
           </p>
           <p className="text-xs text-[#6B5B53]">
             {isKasirOnly
-              ? 'Hanya pesanan aktif hari ini (Baru, Diproses, Siap) yang tampil untuk Kasir.'
+              ? 'Seluruh riwayat pesanan online (termasuk Selesai dan Dibatalkan) dapat dicek di sini untuk memastikan tidak ada pesanan ganda atau bermasalah.'
               : 'Bagikan tautan Katalog Online ke pelanggan. Pesanan baru akan langsung masuk di sini dan membunyikan lonceng notifikasi.'}
           </p>
         </div>
@@ -783,11 +765,14 @@ export function OnlineOrdersView({
                       </button>
                     )}
 
-                    {(order.status === 'processing' || order.status === 'ready') && (
+                    {order.status === 'ready' && (
                       <button
                         type="button"
                         disabled={isBusy}
-                        onClick={() => changeStatus(order, 'completed')}
+                        onClick={() => {
+                          setCompleteVerified(false);
+                          setCompleteModalOrder(order);
+                        }}
                         className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" />
@@ -804,7 +789,7 @@ export function OnlineOrdersView({
                             ? 'Batalkan pesanan & kembalikan stok produk otomatis'
                             : 'Batalkan pesanan'
                         }
-                        onClick={() => changeStatus(order, 'cancelled')}
+                        onClick={() => setCancelModalOrder(order)}
                         className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#EAE0D2] hover:bg-rose-50 text-[#B91C1C] text-xs font-semibold cursor-pointer"
                       >
                         <XCircle className="w-3.5 h-3.5" />
@@ -976,6 +961,205 @@ export function OnlineOrdersView({
           </div>
         </div>
       )}
+      {/* Modal Konfirmasi Ganda Selesai & Lunas */}
+      {completeModalOrder && (() => {
+        const payLabel =
+          completeModalOrder.paymentMethod === 'cash_pickup'
+            ? 'Cash di Toko'
+            : completeModalOrder.paymentMethod === 'transfer'
+              ? 'Transfer Bank'
+              : completeModalOrder.paymentMethod === 'cod'
+                ? 'COD (Lama)'
+                : 'QRIS';
+        const totalQty = completeModalOrder.items.reduce((s, it) => s + it.qty, 0);
+        const isBusyComplete = busyId === completeModalOrder.id;
+        return (
+          <div className="fixed inset-0 z-[70] bg-[#231A16]/50 backdrop-blur-[2px] flex items-center justify-center p-4">
+            <div className="bg-white border border-[#EAE0D2] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center shrink-0">
+                    <CheckCircle2 className="w-5 h-5 text-emerald-700" />
+                  </div>
+                  <div>
+                    <h3 className="font-semibold text-base text-[#231A16]">
+                      Konfirmasi Selesai &amp; Lunas
+                    </h3>
+                    <p className="text-xs text-[#6B5B53] mt-0.5">
+                      Pesanan #{completeModalOrder.orderNumber}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={isBusyComplete}
+                  onClick={() => {
+                    setCompleteModalOrder(null);
+                    setCompleteVerified(false);
+                  }}
+                  className="text-[#6B5B53] hover:text-[#231A16] cursor-pointer"
+                  aria-label="Tutup konfirmasi selesai"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="bg-[#FDFBF7] border border-[#EAE0D2] rounded-xl p-3.5 text-xs space-y-2">
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#6B5B53]">Pelanggan</span>
+                  <span className="font-semibold text-[#231A16] text-right">
+                    {completeModalOrder.customerName}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#6B5B53]">Metode Pembayaran</span>
+                  <span className="font-semibold text-[#231A16]">{payLabel}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#6B5B53]">Total Item</span>
+                  <span className="font-semibold text-[#231A16] tabular-nums">{totalQty} pcs</span>
+                </div>
+                <div className="pt-2 border-t border-[#EAE0D2] flex justify-between items-baseline gap-2">
+                  <span className="text-[#6B5B53] font-medium">Total Tagihan</span>
+                  <span className="text-lg font-bold text-[#9C5312] tabular-nums">
+                    {formatRp(completeModalOrder.total)}
+                  </span>
+                </div>
+              </div>
+
+              <label className="flex items-start gap-2.5 bg-emerald-50/70 border border-emerald-200 rounded-xl p-3 text-xs text-[#231A16] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={completeVerified}
+                  onChange={(e) => setCompleteVerified(e.target.checked)}
+                  className="w-4 h-4 accent-emerald-700 rounded mt-0.5 shrink-0 cursor-pointer"
+                />
+                <span className="leading-relaxed">
+                  Saya sudah memverifikasi pembayaran{' '}
+                  <strong className="font-semibold">{payLabel}</strong> sebesar{' '}
+                  <strong className="font-semibold tabular-nums">
+                    {formatRp(completeModalOrder.total)}
+                  </strong>{' '}
+                  telah diterima dan pesanan siap diserahkan.
+                </span>
+              </label>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={isBusyComplete}
+                  onClick={() => {
+                    setCompleteModalOrder(null);
+                    setCompleteVerified(false);
+                  }}
+                  className="px-4 py-2.5 rounded-xl border border-[#EAE0D2] bg-white hover:bg-[#F7F1E7] text-xs font-semibold text-[#231A16] cursor-pointer"
+                >
+                  Kembali
+                </button>
+                <button
+                  type="button"
+                  disabled={isBusyComplete || !completeVerified}
+                  onClick={async () => {
+                    const target = completeModalOrder;
+                    await changeStatus(target, 'completed');
+                    setCompleteModalOrder(null);
+                    setCompleteVerified(false);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold cursor-pointer"
+                >
+                  {isBusyComplete ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                  )}
+                  Ya, Selesai &amp; Lunas
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Modal Konfirmasi Batalkan Pesanan */}
+      {cancelModalOrder && (() => {
+        const isBusyCancel = busyId === cancelModalOrder.id;
+        return (
+          <div className="fixed inset-0 z-[70] bg-[#231A16]/50 backdrop-blur-[2px] flex items-center justify-center p-4">
+            <div className="bg-white border border-[#EAE0D2] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-200 flex items-center justify-center shrink-0">
+                    <AlertTriangle className="w-5 h-5 text-[#B91C1C]" />
+                  </div>
+                  <div>
+                    <h3 className="font-semibold text-base text-[#231A16]">
+                      Yakin ingin membatalkan pesanan #{cancelModalOrder.orderNumber}?
+                    </h3>
+                    <p className="text-xs text-[#6B5B53] mt-0.5">
+                      Pelanggan: {cancelModalOrder.customerName}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={isBusyCancel}
+                  onClick={() => setCancelModalOrder(null)}
+                  className="text-[#6B5B53] hover:text-[#231A16] cursor-pointer"
+                  aria-label="Tutup konfirmasi batal"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="bg-[#FDFBF7] border border-[#EAE0D2] rounded-xl p-3.5 text-xs space-y-1.5 text-[#4A3D36]">
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#6B5B53]">Total Pesanan</span>
+                  <span className="font-bold text-[#9C5312] tabular-nums">
+                    {formatRp(cancelModalOrder.total)}
+                  </span>
+                </div>
+                <p className="text-[#6B5B53] pt-1">
+                  {cancelModalOrder.items.map((it) => `${it.name} (${it.qty}x)`).join(', ')}
+                </p>
+              </div>
+
+              {cancelModalOrder.stockDeducted && (
+                <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-900">
+                  Stok produk yang sempat terpotong untuk pesanan ini akan dikembalikan otomatis ke inventaris.
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={isBusyCancel}
+                  onClick={() => setCancelModalOrder(null)}
+                  className="px-4 py-2.5 rounded-xl border border-[#EAE0D2] bg-white hover:bg-[#F7F1E7] text-xs font-semibold text-[#231A16] cursor-pointer"
+                >
+                  Kembali
+                </button>
+                <button
+                  type="button"
+                  disabled={isBusyCancel}
+                  onClick={async () => {
+                    const target = cancelModalOrder;
+                    await changeStatus(target, 'cancelled');
+                    setCancelModalOrder(null);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#B91C1C] hover:bg-[#991B1B] disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
+                >
+                  {isBusyCancel ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <XCircle className="w-3.5 h-3.5" />
+                  )}
+                  Ya, Batalkan Pesanan
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
