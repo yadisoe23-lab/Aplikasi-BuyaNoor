@@ -26,6 +26,16 @@ import type {
 import { formatDateTime, formatRp, slugId } from '../lib/format';
 import { buildDynamicQris } from '../lib/qris';
 import { ProductImage } from '../components/ProductImage';
+import {
+  POS_SORT_OPTIONS,
+  SORT_STORAGE_KEYS,
+  matchesProductStockFilter,
+  readStoredSort,
+  sortProducts,
+  writeStoredSort,
+  type ProductSortKey,
+  type StockStatusFilter,
+} from '../lib/catalogSort';
 
 interface PosViewProps {
   categories: string[];
@@ -65,6 +75,14 @@ export function PosView({
   onOpenReceipt,
 }: PosViewProps) {
   const [filterCat, setFilterCat] = useState<'Semua' | ProductCategory>('Semua');
+  const [stockFilter, setStockFilter] = useState<StockStatusFilter>('all');
+  const [sortKey, setSortKey] = useState<ProductSortKey>(() =>
+    readStoredSort(
+      SORT_STORAGE_KEYS.pos,
+      POS_SORT_OPTIONS.map((o) => o.value),
+      'name_asc'
+    )
+  );
   const [search, setSearch] = useState('');
   const [customerName, setCustomerName] = useState('');
   const [cart, setCart] = useState<OrderItem[]>([]);
@@ -85,6 +103,10 @@ export function PosView({
   );
 
   useEffect(() => {
+    writeStoredSort(SORT_STORAGE_KEYS.pos, sortKey);
+  }, [sortKey]);
+
+  useEffect(() => {
     submissionKeyRef.current = '';
   }, [cart, customerName]);
 
@@ -95,11 +117,14 @@ export function PosView({
   }, [filterCat, filterCategories]);
 
   const q = search.trim().toLowerCase();
-  const filtered = products.filter((p) => {
-    const matchCat = filterCat === 'Semua' || p.category === filterCat;
-    const matchQ = !q || p.name.toLowerCase().includes(q) || p.category.toLowerCase().includes(q);
-    return matchCat && matchQ;
-  });
+  const filtered = sortProducts(
+    products.filter((p) => {
+      const matchCat = filterCat === 'Semua' || p.category === filterCat;
+      const matchQ = !q || p.name.toLowerCase().includes(q) || p.category.toLowerCase().includes(q);
+      return matchCat && matchQ && matchesProductStockFilter(p, stockFilter);
+    }),
+    sortKey
+  );
 
   const cartTotal = cart.reduce((s, i) => s + i.price * i.qty, 0);
   const cartCount = cart.reduce((s, i) => s + i.qty, 0);
@@ -233,39 +258,80 @@ export function PosView({
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         <div className="xl:col-span-8 space-y-5">
           {/* Filter bar */}
-          <div className="bg-white border border-[#EAE0D2] rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-              {filterCategories.map((cat) => (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => setFilterCat(cat)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                    filterCat === cat
-                      ? 'bg-[#231A16] text-white'
-                      : 'text-[#6B5B53] hover:bg-[#F7F1E7] hover:text-[#231A16]'
-                  }`}
-                >
-                  {cat}
-                </button>
-              ))}
+          <div className="bg-white border border-[#EAE0D2] rounded-2xl p-3.5 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+                {filterCategories.map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setFilterCat(cat)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      filterCat === cat
+                        ? 'bg-[#231A16] text-white'
+                        : 'text-[#6B5B53] hover:bg-[#F7F1E7] hover:text-[#231A16]'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+              <div className="relative sm:w-56">
+                <Search className="w-4 h-4 text-[#8E7D74] absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Cari produk kasir..."
+                  className="w-full rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] pl-9 pr-3 py-1.5 text-sm outline-none focus:border-[#C26D1F]"
+                />
+              </div>
             </div>
-            <div className="relative sm:w-60">
-              <Search className="w-4 h-4 text-[#8E7D74] absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Cari produk kasir..."
-                className="w-full rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] pl-9 pr-3 py-1.5 text-sm outline-none focus:border-[#C26D1F]"
-              />
+
+            <div className="grid grid-cols-2 sm:flex sm:items-center sm:justify-end gap-2 pt-2 border-t border-[#F3ECE1]">
+              <select
+                value={stockFilter}
+                onChange={(e) => setStockFilter(e.target.value as StockStatusFilter)}
+                aria-label="Filter ketersediaan stok kasir"
+                className="rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] px-3 py-1.5 text-xs font-semibold text-[#231A16] outline-none focus:border-[#C26D1F] cursor-pointer whitespace-nowrap"
+              >
+                <option value="all">Semua Stok</option>
+                <option value="in_stock">Tersedia</option>
+                <option value="low">Menipis</option>
+                <option value="out">Habis</option>
+              </select>
+              <select
+                value={sortKey}
+                onChange={(e) => setSortKey(e.target.value as ProductSortKey)}
+                aria-label="Urutkan produk kasir"
+                className="rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] px-3 py-1.5 text-xs font-semibold text-[#231A16] outline-none focus:border-[#C26D1F] cursor-pointer whitespace-nowrap"
+              >
+                {POS_SORT_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    Urut: {opt.label}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
 
           {/* Grid produk */}
           {filtered.length === 0 ? (
-            <div className="bg-white border border-[#EAE0D2] rounded-2xl p-10 text-center text-sm text-[#6B5B53]">
-              Tidak ada produk yang cocok dengan pencarian Anda.
+            <div className="bg-white border border-[#EAE0D2] rounded-2xl p-10 text-center text-sm text-[#6B5B53] space-y-3">
+              <p>Tidak ada produk yang cocok dengan pencarian atau filter stok Anda.</p>
+              {(search.trim() || filterCat !== 'Semua' || stockFilter !== 'all') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch('');
+                    setFilterCat('Semua');
+                    setStockFilter('all');
+                  }}
+                  className="inline-flex px-3.5 py-1.5 rounded-xl border border-[#EAE0D2] bg-white hover:bg-[#F7F1E7] text-xs font-semibold text-[#231A16] cursor-pointer"
+                >
+                  Reset Filter
+                </button>
+              )}
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">

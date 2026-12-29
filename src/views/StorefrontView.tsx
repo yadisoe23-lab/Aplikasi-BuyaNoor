@@ -48,6 +48,16 @@ import {
   calculateShippingFeeFromDistance,
   DEFAULT_SHIPPING_ZONES,
 } from '../lib/shipping';
+import {
+  SORT_STORAGE_KEYS,
+  STOREFRONT_SORT_OPTIONS,
+  matchesProductStockFilter,
+  readStoredSort,
+  sortProducts,
+  writeStoredSort,
+  type StockStatusFilter,
+  type StorefrontSortKey,
+} from '../lib/catalogSort';
 
 interface StorefrontViewProps {
   config: PublicStoreConfig;
@@ -128,6 +138,17 @@ export function StorefrontView({
     }
   }, [filterCat, categories]);
   const [search, setSearch] = useState('');
+  const [stockFilter, setStockFilter] = useState<StockStatusFilter>('all');
+  const [sortKey, setSortKey] = useState<StorefrontSortKey>(() =>
+    readStoredSort(
+      SORT_STORAGE_KEYS.storefront,
+      STOREFRONT_SORT_OPTIONS.map((o) => o.value),
+      'name_asc'
+    )
+  );
+  useEffect(() => {
+    writeStoredSort(SORT_STORAGE_KEYS.storefront, sortKey);
+  }, [sortKey]);
   const [cart, setCart] = useState<OrderItem[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -308,11 +329,14 @@ export function StorefrontView({
   }, [paymentMethod]);
 
   const q = search.trim().toLowerCase();
-  const visibleProducts = products.filter((p) => {
-    const matchCat = filterCat === 'Semua' || p.category === filterCat;
-    const matchQ = !q || p.name.toLowerCase().includes(q) || p.description.toLowerCase().includes(q);
-    return matchCat && matchQ;
-  });
+  const visibleProducts = sortProducts(
+    products.filter((p) => {
+      const matchCat = filterCat === 'Semua' || p.category === filterCat;
+      const matchQ = !q || p.name.toLowerCase().includes(q) || p.description.toLowerCase().includes(q);
+      return matchCat && matchQ && matchesProductStockFilter(p, stockFilter);
+    }),
+    sortKey
+  );
 
   const cartCount = cart.reduce((s, i) => s + i.qty, 0);
   const subtotal = cart.reduce((s, i) => s + i.price * i.qty, 0);
@@ -671,32 +695,65 @@ export function StorefrontView({
 
         {/* Katalog Grid */}
         <section id="katalog" className="max-w-6xl mx-auto px-4 sm:px-6 pb-16 space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#EAE0D2] pb-4">
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-              {['Semua', ...categories].map((cat) => (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => setFilterCat(cat)}
-                  className={`px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                    filterCat === cat
-                      ? 'bg-[#231A16] text-white'
-                      : 'bg-white border border-[#EAE0D2] text-[#6B5B53] hover:text-[#231A16]'
-                  }`}
-                >
-                  {cat}
-                </button>
-              ))}
+          <div className="space-y-3 border-b border-[#EAE0D2] pb-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                {['Semua', ...categories].map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setFilterCat(cat)}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      filterCat === cat
+                        ? 'bg-[#231A16] text-white'
+                        : 'bg-white border border-[#EAE0D2] text-[#6B5B53] hover:text-[#231A16]'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+              <div className="relative sm:w-64">
+                <Search className="w-4 h-4 text-[#8E7D74] absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Cari menu favorit..."
+                  className="w-full rounded-xl border border-[#EAE0D2] bg-white pl-9 pr-3 py-2 text-sm outline-none focus:border-[#C26D1F]"
+                />
+              </div>
             </div>
-            <div className="relative sm:w-64">
-              <Search className="w-4 h-4 text-[#8E7D74] absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Cari menu favorit..."
-                className="w-full rounded-xl border border-[#EAE0D2] bg-white pl-9 pr-3 py-2 text-sm outline-none focus:border-[#C26D1F]"
-              />
+
+            <div className="grid grid-cols-2 sm:flex sm:items-center sm:justify-between gap-2">
+              <p className="hidden sm:block text-xs text-[#6B5B53] tabular-nums">
+                Menampilkan {visibleProducts.length} menu
+              </p>
+              <div className="col-span-2 grid grid-cols-2 sm:flex sm:items-center gap-2">
+                <select
+                  value={stockFilter}
+                  onChange={(e) => setStockFilter(e.target.value as StockStatusFilter)}
+                  aria-label="Filter ketersediaan menu"
+                  className="rounded-xl border border-[#EAE0D2] bg-white px-3 py-2 text-xs font-semibold text-[#231A16] outline-none focus:border-[#C26D1F] cursor-pointer whitespace-nowrap"
+                >
+                  <option value="all">Semua Stok</option>
+                  <option value="in_stock">Tersedia</option>
+                  <option value="low">Hampir Habis</option>
+                  <option value="out">Habis</option>
+                </select>
+                <select
+                  value={sortKey}
+                  onChange={(e) => setSortKey(e.target.value as StorefrontSortKey)}
+                  aria-label="Urutkan katalog menu"
+                  className="rounded-xl border border-[#EAE0D2] bg-white px-3 py-2 text-xs font-semibold text-[#231A16] outline-none focus:border-[#C26D1F] cursor-pointer whitespace-nowrap"
+                >
+                  {STOREFRONT_SORT_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      Urut: {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
           </div>
 
@@ -714,8 +771,21 @@ export function StorefrontView({
               ))}
             </div>
           ) : visibleProducts.length === 0 ? (
-            <div className="bg-white border border-[#EAE0D2] rounded-2xl p-12 text-center text-sm text-[#6B5B53]">
-              Menu yang Anda cari belum tersedia saat ini.
+            <div className="bg-white border border-[#EAE0D2] rounded-2xl p-12 text-center text-sm text-[#6B5B53] space-y-3">
+              <p>Menu yang Anda cari belum tersedia untuk filter ini.</p>
+              {(search.trim() || filterCat !== 'Semua' || stockFilter !== 'all') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch('');
+                    setFilterCat('Semua');
+                    setStockFilter('all');
+                  }}
+                  className="inline-flex px-4 py-2 rounded-xl border border-[#EAE0D2] bg-white hover:bg-[#F7F1E7] text-xs font-semibold text-[#231A16] cursor-pointer"
+                >
+                  Reset Filter
+                </button>
+              )}
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">

@@ -16,12 +16,15 @@ import {
   ChefHat,
   ArrowUp,
   ArrowDown,
+  ArrowUpToLine,
+  ArrowDownToLine,
   ChevronDown,
   ChevronUp,
   X,
   Loader2,
   Check,
 } from 'lucide-react';
+import { moveArrayItem, type MoveDirection } from '../lib/catalogSort';
 import {
   DEFAULT_PRODUCTION_STAGES,
   type BmhpItem,
@@ -152,6 +155,68 @@ function normalizeProdRowsForState(
   }));
 }
 
+function ReorderButtons({
+  idx,
+  total,
+  label,
+  onMove,
+}: {
+  idx: number;
+  total: number;
+  label: string;
+  onMove: (dir: MoveDirection) => void;
+}) {
+  const isFirst = idx <= 0;
+  const isLast = idx >= total - 1;
+  const btnCls =
+    'p-1 rounded-md border border-[#EAE0D2] bg-white text-[#6B5B53] hover:text-[#231A16] hover:bg-[#FDFBF7] disabled:opacity-30 disabled:pointer-events-none cursor-pointer transition-colors';
+
+  return (
+    <div className="inline-flex items-center gap-0.5 shrink-0">
+      <button
+        type="button"
+        disabled={isFirst}
+        onClick={() => onMove('first')}
+        className={btnCls}
+        title={`Pindahkan ${label} ke paling atas`}
+        aria-label={`Pindahkan ${label} ke paling atas`}
+      >
+        <ArrowUpToLine className="w-3 h-3" />
+      </button>
+      <button
+        type="button"
+        disabled={isFirst}
+        onClick={() => onMove('up')}
+        className={btnCls}
+        title={`Naikkan ${label}`}
+        aria-label={`Naikkan ${label}`}
+      >
+        <ArrowUp className="w-3 h-3" />
+      </button>
+      <button
+        type="button"
+        disabled={isLast}
+        onClick={() => onMove('down')}
+        className={btnCls}
+        title={`Turunkan ${label}`}
+        aria-label={`Turunkan ${label}`}
+      >
+        <ArrowDown className="w-3 h-3" />
+      </button>
+      <button
+        type="button"
+        disabled={isLast}
+        onClick={() => onMove('last')}
+        className={btnCls}
+        title={`Pindahkan ${label} ke paling bawah`}
+        aria-label={`Pindahkan ${label} ke paling bawah`}
+      >
+        <ArrowDownToLine className="w-3 h-3" />
+      </button>
+    </div>
+  );
+}
+
 export function HppCalculatorView({
   storeName,
   categories,
@@ -263,6 +328,7 @@ export function HppCalculatorView({
 
   // Konfirmasi sebelum memanggil resep lain saat ada perubahan belum disimpan / timer aktif
   const [pendingLoadRecipe, setPendingLoadRecipe] = useState<HppRecipe | null>(null);
+  const [resetModalOpen, setResetModalOpen] = useState(false);
 
   const activeRecipe = useMemo(
     () => (activeRecipeId ? recipes.find((r) => r.id === activeRecipeId) ?? null : null),
@@ -453,6 +519,71 @@ export function HppCalculatorView({
         return next;
       });
     }
+  };
+
+  const moveIngredientRow = (idx: number, dir: MoveDirection) => {
+    setIngredients((prev) => moveArrayItem(prev, idx, dir));
+  };
+
+  const movePackingRow = (idx: number, dir: MoveDirection) => {
+    setPacking((prev) => moveArrayItem(prev, idx, dir));
+  };
+
+  const moveProductionRow = (idx: number, dir: MoveDirection) => {
+    setProduction((prev) => moveArrayItem(prev, idx, dir));
+    setProdKeys((prev) => moveArrayItem(prev, idx, dir));
+  };
+
+  const handleResetCalculator = (mode: 'blank' | 'template') => {
+    const isBlank = mode === 'blank';
+    const nextName = isBlank ? '' : 'Soft Cookies Choco Chunk';
+    const nextCategory = categories[0] || 'Cookies';
+    const nextYieldQty = isBlank ? 1 : 20;
+    const nextMarginPercent = isBlank ? 50 : 60;
+    const nextIngredients = isBlank
+      ? []
+      : DEFAULT_INGREDIENTS.map((r) => ({ ...r }));
+    const nextPacking = isBlank ? [] : DEFAULT_PACKING.map((r) => ({ ...r }));
+    const nextProduction = isBlank
+      ? []
+      : DEFAULT_PRODUCTION.map((r) => ({ ...r }));
+    const nextKeys = nextProduction.map(() => makeProdKey());
+
+    setRowTimers({});
+    setProdName(nextName);
+    setCategory(nextCategory);
+    setYieldQty(nextYieldQty);
+    setMarginPercent(nextMarginPercent);
+    setIngredients(nextIngredients);
+    setPacking(nextPacking);
+    setProduction(nextProduction);
+    setProdKeys(nextKeys);
+    setInstructions([]);
+    setPrepNotes('');
+    setNewStepDraft('');
+    setStepsExpanded(false);
+    setActiveRecipeId(null);
+    setActiveRecipeStatus('rencana');
+    setCleanSnapshot(
+      serializeForm({
+        name: nextName,
+        category: nextCategory,
+        yieldQty: nextYieldQty,
+        marginPercent: nextMarginPercent,
+        ingredients: nextIngredients,
+        packing: nextPacking,
+        production: nextProduction,
+        instructions: [],
+        prepNotes: '',
+      })
+    );
+    setResetModalOpen(false);
+    onNotify(
+      isBlank
+        ? 'Kalkulator direset menjadi form kosong untuk resep HPP baru.'
+        : 'Kalkulator dikembalikan ke template contoh Soft Cookies.',
+      'info'
+    );
   };
 
   const toggleRowTimer = (key: string) => {
@@ -770,6 +901,14 @@ export function HppCalculatorView({
           <div className="flex flex-wrap items-center gap-2 self-start sm:self-end">
             <button
               type="button"
+              onClick={() => setResetModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#EAE0D2] bg-white hover:bg-[#F7F1E7] text-xs font-semibold text-[#6B5B53] hover:text-[#231A16] transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Resep Baru / Reset
+            </button>
+            <button
+              type="button"
               onClick={handleSaveDraftClick}
               disabled={saving}
               className="px-4 py-2 rounded-xl border border-[#EAE0D2] bg-white hover:bg-[#F7F1E7] text-xs font-semibold text-[#231A16] transition-colors cursor-pointer whitespace-nowrap"
@@ -970,25 +1109,34 @@ export function HppCalculatorView({
             </div>
 
             <div className="overflow-x-auto">
-              <table className="w-full text-left min-w-[480px]">
+              <table className="w-full text-left min-w-[600px]">
                 <thead className="text-xs text-[#6B5B53] border-b border-[#EAE0D2]">
                   <tr>
+                    <th className="pb-2 font-medium w-28">Urutan</th>
                     <th className="pb-2 font-medium">Nama Bahan</th>
                     <th className="pb-2 font-medium w-32">Takaran</th>
-                    <th className="pb-2 font-medium w-36 text-right">Biaya (Rp)</th>
+                    <th className="pb-2 font-medium w-32 text-right">Biaya (Rp)</th>
                     <th className="pb-2 w-10" />
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#F3ECE1]">
                   {ingredients.length === 0 ? (
                     <tr>
-                      <td colSpan={4} className="py-5 text-center text-xs text-[#6B5B53]">
+                      <td colSpan={5} className="py-5 text-center text-xs text-[#6B5B53]">
                         Belum ada item bahan baku.
                       </td>
                     </tr>
                   ) : (
                     ingredients.map((row, idx) => (
                       <tr key={`ing-${idx}`}>
+                        <td className="py-2 pr-2">
+                          <ReorderButtons
+                            idx={idx}
+                            total={ingredients.length}
+                            label={row.name || `bahan ${idx + 1}`}
+                            onMove={(dir) => moveIngredientRow(idx, dir)}
+                          />
+                        </td>
                         <td className="py-2 pr-2">
                           <div className="flex items-center gap-1.5">
                             <input
@@ -1099,25 +1247,34 @@ export function HppCalculatorView({
             </div>
 
             <div className="overflow-x-auto">
-              <table className="w-full text-left min-w-[480px]">
+              <table className="w-full text-left min-w-[600px]">
                 <thead className="text-xs text-[#6B5B53] border-b border-[#EAE0D2]">
                   <tr>
+                    <th className="pb-2 font-medium w-28">Urutan</th>
                     <th className="pb-2 font-medium">Item Kemasan</th>
                     <th className="pb-2 font-medium w-32">Jumlah</th>
-                    <th className="pb-2 font-medium w-36 text-right">Biaya (Rp)</th>
+                    <th className="pb-2 font-medium w-32 text-right">Biaya (Rp)</th>
                     <th className="pb-2 w-10" />
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#F3ECE1]">
                   {packing.length === 0 ? (
                     <tr>
-                      <td colSpan={4} className="py-5 text-center text-xs text-[#6B5B53]">
+                      <td colSpan={5} className="py-5 text-center text-xs text-[#6B5B53]">
                         Belum ada item kemasan.
                       </td>
                     </tr>
                   ) : (
                     packing.map((row, idx) => (
                       <tr key={`pack-${idx}`}>
+                        <td className="py-2 pr-2">
+                          <ReorderButtons
+                            idx={idx}
+                            total={packing.length}
+                            label={row.name || `kemasan ${idx + 1}`}
+                            onMove={(dir) => movePackingRow(idx, dir)}
+                          />
+                        </td>
                         <td className="py-2 pr-2">
                           <div className="flex items-center gap-1.5">
                             <input
@@ -1313,7 +1470,7 @@ export function HppCalculatorView({
                           </select>
                         </div>
 
-                        <div className="sm:col-span-1 flex sm:justify-end">
+                        <div className="sm:col-span-1 flex items-center sm:justify-end">
                           <button
                             type="button"
                             onClick={() => removeProductionRow(idx)}
@@ -1323,6 +1480,15 @@ export function HppCalculatorView({
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         </div>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-[#6B5B53]">
+                        <span className="tabular-nums">Urutan #{idx + 1}</span>
+                        <ReorderButtons
+                          idx={idx}
+                          total={production.length}
+                          label={row.name || `komponen biaya ${idx + 1}`}
+                          onMove={(dir) => moveProductionRow(idx, dir)}
+                        />
                       </div>
 
                       {/* Baris bawah: Durasi & Stopwatch mandiri, Tarif/Nominal, Biaya Aktual */}
@@ -1806,6 +1972,69 @@ export function HppCalculatorView({
                 className="px-4 py-2 rounded-xl bg-[#231A16] hover:bg-[#3A2C25] text-white text-xs font-semibold cursor-pointer"
               >
                 Ya, Panggil Resep
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Reset Kalkulator HPP untuk Resep Baru */}
+      {resetModalOpen && (
+        <div className="fixed inset-0 z-[75] bg-[#231A16]/50 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div className="bg-white border border-[#EAE0D2] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-1">
+                <h3 className="font-display text-lg font-semibold text-[#231A16]">
+                  Mulai Resep HPP Baru?
+                </h3>
+                <p className="text-xs text-[#6B5B53] leading-relaxed">
+                  {hasRunningTimer
+                    ? 'Stopwatch yang sedang berjalan akan dihentikan. '
+                    : ''}
+                  Pilih cara mereset kalkulator HPP. Resep yang sudah tersimpan di Koleksi Resep tidak akan terhapus.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setResetModalOpen(false)}
+                className="text-[#6B5B53] hover:text-[#231A16] cursor-pointer"
+                aria-label="Tutup dialog reset"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => handleResetCalculator('blank')}
+                className="rounded-xl border border-[#231A16] bg-[#231A16] hover:bg-[#3A2C25] text-white p-3.5 text-left space-y-1 cursor-pointer transition-colors"
+              >
+                <span className="block text-xs font-semibold">Form Kosong Baru</span>
+                <span className="block text-[11px] text-white/75 leading-relaxed">
+                  Kosongkan nama, bahan, kemasan, biaya, dan langkah untuk mulai dari nol.
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleResetCalculator('template')}
+                className="rounded-xl border border-[#EAE0D2] bg-[#FDFBF7] hover:bg-[#F7F1E7] text-[#231A16] p-3.5 text-left space-y-1 cursor-pointer transition-colors"
+              >
+                <span className="block text-xs font-semibold">Template Contoh</span>
+                <span className="block text-[11px] text-[#6B5B53] leading-relaxed">
+                  Muat ulang contoh Soft Cookies beserta bahan &amp; durasi bawaan.
+                </span>
+              </button>
+            </div>
+
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => setResetModalOpen(false)}
+                className="px-4 py-2 rounded-xl border border-[#EAE0D2] bg-white hover:bg-[#F7F1E7] text-xs font-semibold text-[#6B5B53] hover:text-[#231A16] cursor-pointer"
+              >
+                Batal
               </button>
             </div>
           </div>

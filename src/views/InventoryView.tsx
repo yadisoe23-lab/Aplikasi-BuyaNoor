@@ -33,6 +33,20 @@ import { ProductImage } from '../components/ProductImage';
 import { getDefaultImageByCategory, PRODUCT_IMAGE_PRESETS } from '../data/assets';
 import { compressProductImage } from '../lib/image';
 import { useToast } from '../components/ToastProvider';
+import {
+  BMHP_SORT_OPTIONS,
+  PRODUCT_SORT_OPTIONS,
+  SORT_STORAGE_KEYS,
+  matchesBmhpStockFilter,
+  matchesProductStockFilter,
+  readStoredSort,
+  sortBmhpItems,
+  sortProducts,
+  writeStoredSort,
+  type BmhpSortKey,
+  type ProductSortKey,
+  type StockStatusFilter,
+} from '../lib/catalogSort';
 
 type PhotoSourceMode = 'upload' | 'url' | 'preset';
 
@@ -286,6 +300,30 @@ export function InventoryView({
   const { showToast } = useToast();
   const [search, setSearch] = useState('');
   const [bmhpFilter, setBmhpFilter] = useState<'all' | 'bahan' | 'kemasan'>('all');
+  const [productStockFilter, setProductStockFilter] = useState<StockStatusFilter>('all');
+  const [bmhpStockFilter, setBmhpStockFilter] = useState<StockStatusFilter>('all');
+  const [productSort, setProductSort] = useState<ProductSortKey>(() =>
+    readStoredSort(
+      SORT_STORAGE_KEYS.stockProducts,
+      PRODUCT_SORT_OPTIONS.map((o) => o.value),
+      'name_asc'
+    )
+  );
+  const [bmhpSort, setBmhpSort] = useState<BmhpSortKey>(() =>
+    readStoredSort(
+      SORT_STORAGE_KEYS.stockBmhp,
+      BMHP_SORT_OPTIONS.map((o) => o.value),
+      'name_asc'
+    )
+  );
+
+  useEffect(() => {
+    writeStoredSort(SORT_STORAGE_KEYS.stockProducts, productSort);
+  }, [productSort]);
+
+  useEffect(() => {
+    writeStoredSort(SORT_STORAGE_KEYS.stockBmhp, bmhpSort);
+  }, [bmhpSort]);
 
   // Panel Kelola Kategori
   const [showCatPanel, setShowCatPanel] = useState(false);
@@ -371,17 +409,25 @@ export function InventoryView({
   }, [categories, pCat]);
 
   const q = search.trim().toLowerCase();
-  const filteredProducts = products.filter(
-    (p) => !q || p.name.toLowerCase().includes(q) || p.category.toLowerCase().includes(q)
+  const filteredProducts = sortProducts(
+    products.filter((p) => {
+      const matchQ =
+        !q || p.name.toLowerCase().includes(q) || p.category.toLowerCase().includes(q);
+      return matchQ && matchesProductStockFilter(p, productStockFilter);
+    }),
+    productSort
   );
-  const filteredBmhp = bmhpItems.filter((b) => {
-    const matchType = bmhpFilter === 'all' || b.type === bmhpFilter;
-    const matchQ =
-      !q ||
-      b.name.toLowerCase().includes(q) ||
-      b.supplier.toLowerCase().includes(q);
-    return matchType && matchQ;
-  });
+  const filteredBmhp = sortBmhpItems(
+    bmhpItems.filter((b) => {
+      const matchType = bmhpFilter === 'all' || b.type === bmhpFilter;
+      const matchQ =
+        !q ||
+        b.name.toLowerCase().includes(q) ||
+        b.supplier.toLowerCase().includes(q);
+      return matchType && matchQ && matchesBmhpStockFilter(b, bmhpStockFilter);
+    }),
+    bmhpSort
+  );
 
   const lowProdCount = products.filter((p) => p.stock <= p.lowStockThreshold).length;
   const lowBmhpCount = bmhpItems.filter((b) => b.stock <= b.minStock).length;
@@ -598,15 +644,71 @@ export function InventoryView({
           </button>
         </div>
 
-        <div className="relative sm:w-64">
-          <Search className="w-4 h-4 text-[#8E7D74] absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder={subTab === 'products' ? 'Cari produk jadi...' : 'Cari bahan / supplier...'}
-            className="w-full rounded-xl border border-[#EAE0D2] bg-white pl-9 pr-3 py-2 text-sm text-[#231A16] outline-none focus:border-[#C26D1F]"
-          />
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+          <div className="relative sm:w-56">
+            <Search className="w-4 h-4 text-[#8E7D74] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={subTab === 'products' ? 'Cari produk jadi...' : 'Cari bahan / supplier...'}
+              className="w-full rounded-xl border border-[#EAE0D2] bg-white pl-9 pr-3 py-2 text-xs sm:text-sm text-[#231A16] outline-none focus:border-[#C26D1F]"
+            />
+          </div>
+
+          {subTab === 'products' ? (
+            <>
+              <select
+                value={productStockFilter}
+                onChange={(e) => setProductStockFilter(e.target.value as StockStatusFilter)}
+                aria-label="Filter status stok produk"
+                className="rounded-xl border border-[#EAE0D2] bg-white px-3 py-2 text-xs font-semibold text-[#231A16] outline-none focus:border-[#C26D1F] cursor-pointer whitespace-nowrap"
+              >
+                <option value="all">Semua Status</option>
+                <option value="in_stock">Tersedia</option>
+                <option value="low">Menipis</option>
+                <option value="out">Habis</option>
+              </select>
+              <select
+                value={productSort}
+                onChange={(e) => setProductSort(e.target.value as ProductSortKey)}
+                aria-label="Urutkan produk jadi"
+                className="rounded-xl border border-[#EAE0D2] bg-white px-3 py-2 text-xs font-semibold text-[#231A16] outline-none focus:border-[#C26D1F] cursor-pointer whitespace-nowrap"
+              >
+                {PRODUCT_SORT_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    Urut: {opt.label}
+                  </option>
+                ))}
+              </select>
+            </>
+          ) : (
+            <>
+              <select
+                value={bmhpStockFilter}
+                onChange={(e) => setBmhpStockFilter(e.target.value as StockStatusFilter)}
+                aria-label="Filter status stok BMHP"
+                className="rounded-xl border border-[#EAE0D2] bg-white px-3 py-2 text-xs font-semibold text-[#231A16] outline-none focus:border-[#C26D1F] cursor-pointer whitespace-nowrap"
+              >
+                <option value="all">Semua Status</option>
+                <option value="in_stock">Stok Aman</option>
+                <option value="low">Menipis</option>
+                <option value="out">Habis</option>
+              </select>
+              <select
+                value={bmhpSort}
+                onChange={(e) => setBmhpSort(e.target.value as BmhpSortKey)}
+                aria-label="Urutkan stok BMHP"
+                className="rounded-xl border border-[#EAE0D2] bg-white px-3 py-2 text-xs font-semibold text-[#231A16] outline-none focus:border-[#C26D1F] cursor-pointer whitespace-nowrap"
+              >
+                {BMHP_SORT_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    Urut: {opt.label}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
         </div>
       </div>
 
@@ -813,8 +915,24 @@ export function InventoryView({
               <tbody className="divide-y divide-[#F3ECE1]">
                 {filteredProducts.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="py-10 text-center text-sm text-[#6B5B53]">
-                      Belum ada produk jadi. Tambahkan lewat tombol di atas atau dari Kalkulator HPP.
+                    <td colSpan={7} className="py-10 text-center text-sm text-[#6B5B53] space-y-2">
+                      <p>
+                        {products.length === 0
+                          ? 'Belum ada produk jadi. Tambahkan lewat tombol di atas atau dari Kalkulator HPP.'
+                          : 'Tidak ada produk yang cocok dengan pencarian atau filter stok saat ini.'}
+                      </p>
+                      {products.length > 0 && (search.trim() || productStockFilter !== 'all') && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSearch('');
+                            setProductStockFilter('all');
+                          }}
+                          className="mt-2 inline-flex px-3 py-1.5 rounded-lg border border-[#EAE0D2] bg-white hover:bg-[#F7F1E7] text-xs font-semibold text-[#231A16] cursor-pointer"
+                        >
+                          Reset Filter
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ) : (
@@ -974,8 +1092,26 @@ export function InventoryView({
                 <tbody className="divide-y divide-[#F3ECE1]">
                   {filteredBmhp.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-10 text-center text-sm text-[#6B5B53]">
-                        Belum ada item BMHP. Tambahkan bahan baku &amp; kemasan agar stok otomatis terpantau.
+                      <td colSpan={7} className="py-10 text-center text-sm text-[#6B5B53] space-y-2">
+                        <p>
+                          {bmhpItems.length === 0
+                            ? 'Belum ada item BMHP. Tambahkan bahan baku & kemasan agar stok otomatis terpantau.'
+                            : 'Tidak ada item BMHP yang cocok dengan pencarian atau filter saat ini.'}
+                        </p>
+                        {bmhpItems.length > 0 &&
+                          (search.trim() || bmhpFilter !== 'all' || bmhpStockFilter !== 'all') && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSearch('');
+                                setBmhpFilter('all');
+                                setBmhpStockFilter('all');
+                              }}
+                              className="mt-2 inline-flex px-3 py-1.5 rounded-lg border border-[#EAE0D2] bg-white hover:bg-[#F7F1E7] text-xs font-semibold text-[#231A16] cursor-pointer"
+                            >
+                              Reset Filter
+                            </button>
+                          )}
                       </td>
                     </tr>
                   ) : (
