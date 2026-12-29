@@ -16,7 +16,11 @@ import {
 } from 'lucide-react';
 import type { HppRecipe, HppRecipeStatus } from '../types';
 import { formatDateTime, formatRp } from '../lib/format';
-import { computeRecipeSummary, getRecipeStatusLabel } from '../lib/recipeExport';
+import {
+  computeRecipeSummary,
+  formatDurationShort,
+  getRecipeStatusLabel,
+} from '../lib/recipeExport';
 import { RecipeExportModal } from './RecipeExportModal';
 
 interface RecipeCollectionPanelProps {
@@ -375,6 +379,10 @@ export function RecipeCollectionPanel({
                         </span>
                         <span aria-hidden="true">·</span>
                         <span className="tabular-nums">{recipe.yieldQty} pcs / batch</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="tabular-nums">
+                          {s.hasTimedRow ? formatDurationShort(s.totalMinutes) : 'Biaya tetap'}
+                        </span>
                         <span aria-hidden="true">·</span>
                         <span className="tabular-nums">{recipe.ingredients.length} bahan</span>
                         <span aria-hidden="true">·</span>

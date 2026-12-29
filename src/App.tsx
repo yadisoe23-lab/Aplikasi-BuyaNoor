@@ -982,10 +982,39 @@ export default function App() {
       return clean;
     });
 
+  const sanitizeProductionRows = (rows: HppProductionRow[]): HppProductionRow[] =>
+    rows.slice(0, 40).map((p) => {
+      const costType = p.costType === 'fixed' ? 'fixed' : 'hourly';
+      const clean: HppProductionRow = {
+        name: String(p.name || '').trim().slice(0, 120) || 'Biaya',
+        rateOrCost: Math.max(0, Number(p.rateOrCost) || 0),
+        costType,
+        minutes:
+          costType === 'hourly'
+            ? Math.max(0, Math.min(10000, Math.round(Number(p.minutes) || 0)))
+            : 0,
+      };
+      const cleanStage = typeof p.stage === 'string' ? p.stage.trim().slice(0, 40) : '';
+      if (cleanStage) {
+        clean.stage = cleanStage;
+      }
+      return clean;
+    });
+
   const handleSaveHppDraft = async (draft: Omit<HppDraft, 'id' | 'updatedAt'>) => {
     try {
+      const cleanProduction = sanitizeProductionRows(draft.production);
+      const totalMinutes = cleanProduction.reduce(
+        (sum, row) => (row.costType === 'hourly' ? sum + (row.minutes || 0) : sum),
+        0
+      );
       await setDoc(doc(db, 'hppDrafts', 'active'), {
         ...draft,
+        prodMinutes: Math.max(0, Math.min(10000, totalMinutes)),
+        isTimerMode: cleanProduction.some((row) => row.costType === 'hourly'),
+        ingredients: sanitizeRecipeRows(draft.ingredients).slice(0, 60),
+        packing: sanitizeRecipeRows(draft.packing).slice(0, 40),
+        production: cleanProduction,
         updatedAt: serverTimestamp(),
       });
       showToast('Draf kalkulator HPP disimpan ke cloud.');
@@ -1019,10 +1048,11 @@ export default function App() {
   ): Promise<string | null> => {
     const cleanIngredients = sanitizeRecipeRows(payload.ingredients).slice(0, 60);
     const cleanPacking = sanitizeRecipeRows(payload.packing).slice(0, 40);
-    const cleanProduction = payload.production.slice(0, 40).map((p) => ({
-      name: String(p.name || '').trim() || 'Biaya',
-      rateOrCost: Number(p.rateOrCost) || 0,
-    }));
+    const cleanProduction = sanitizeProductionRows(payload.production);
+    const totalMinutes = cleanProduction.reduce(
+      (sum, row) => (row.costType === 'hourly' ? sum + (row.minutes || 0) : sum),
+      0
+    );
     const cleanInstructions = payload.instructions
       .map((s) => String(s || '').trim().slice(0, 500))
       .filter(Boolean)
@@ -1033,8 +1063,8 @@ export default function App() {
       status: payload.status,
       yieldQty: Math.max(1, Math.min(100000, Number(payload.yieldQty) || 1)),
       marginPercent: Math.max(0, Math.min(1000, Number(payload.marginPercent) || 0)),
-      prodMinutes: Math.max(0, Math.min(10000, Number(payload.prodMinutes) || 0)),
-      isTimerMode: Boolean(payload.isTimerMode),
+      prodMinutes: Math.max(0, Math.min(10000, totalMinutes)),
+      isTimerMode: cleanProduction.some((row) => row.costType === 'hourly'),
       ingredients: cleanIngredients,
       packing: cleanPacking,
       production: cleanProduction,

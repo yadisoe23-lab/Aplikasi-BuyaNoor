@@ -82,9 +82,22 @@ export interface HppIngredientRow {
   bmhpId?: string;
 }
 
+export type HppProductionCostType = 'hourly' | 'fixed';
+
+export const DEFAULT_PRODUCTION_STAGES: string[] = [
+  'Persiapan & Adonan',
+  'Memasak / Memanggang',
+  'Pendinginan & Finishing',
+  'Tenaga Kerja',
+  'Lainnya',
+];
+
 export interface HppProductionRow {
   name: string;
   rateOrCost: number;
+  stage?: string;
+  costType?: HppProductionCostType;
+  minutes?: number;
 }
 
 export interface HppDraft {

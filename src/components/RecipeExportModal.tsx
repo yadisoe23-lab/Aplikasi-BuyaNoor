@@ -15,6 +15,7 @@ import {
   computeRecipeSummary,
   exportRecipesToExcel,
   exportRecipesToWord,
+  formatDurationLabel,
   getRecipeStatusLabel,
   type RecipeExportMode,
 } from '../lib/recipeExport';
@@ -240,7 +241,7 @@ export function RecipeExportModal({
                     </h2>
                     <p className="text-xs text-[#6B5B53] tabular-nums">
                       Status: {getRecipeStatusLabel(r.status)} · Hasil: {r.yieldQty} pcs / batch ·{' '}
-                      Durasi: {r.isTimerMode ? `${r.prodMinutes} menit` : 'Manual'}
+                      Total Durasi: {s.hasTimedRow ? formatDurationLabel(s.totalMinutes) : 'Biaya tetap'}
                     </p>
                   </div>
 
@@ -318,51 +319,131 @@ export function RecipeExportModal({
                     </div>
                   )}
 
-                  {/* Ringkasan Biaya & HPP */}
-                  {isFull && (
-                    <div className="recipe-print-avoid-break bg-[#FDFBF7] border border-[#EAE0D2] rounded-xl p-4 space-y-2 text-xs">
-                      <h3 className="font-display text-base font-semibold text-[#231A16]">
-                        Ringkasan Modal &amp; Harga Jual
-                      </h3>
-                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 tabular-nums pt-1">
-                        <div>
-                          <p className="text-[#6B5B53]">Bahan Baku</p>
-                          <p className="font-semibold text-[#231A16]">
-                            {formatRp(s.subIngredients)}
-                          </p>
+                  {/* Jadwal Waktu (Versi Dapur tanpa harga) atau Rincian Biaya Pengolahan & HPP */}
+                  {isFull ? (
+                    <>
+                      {s.resolvedProduction.length > 0 && (
+                        <div className="recipe-print-avoid-break space-y-2">
+                          <h3 className="font-display text-base font-semibold text-[#231A16]">
+                            Biaya Pengolahan &amp; Durasi
+                          </h3>
+                          <table className="w-full text-left border-collapse text-xs">
+                            <thead>
+                              <tr className="border-b border-[#EAE0D2] bg-[#F7F1E7] text-[#4A3D36]">
+                                <th className="py-2 px-2.5 font-semibold">Tahap</th>
+                                <th className="py-2 px-2.5 font-semibold">Komponen</th>
+                                <th className="py-2 px-2.5 font-semibold w-20">Tipe</th>
+                                <th className="py-2 px-2.5 font-semibold w-20 text-right">Durasi</th>
+                                <th className="py-2 px-2.5 font-semibold w-24 text-right">Tarif/Tetap</th>
+                                <th className="py-2 px-2.5 font-semibold w-24 text-right">Biaya</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-[#F3ECE1]">
+                              {s.resolvedProduction.map((p, pIdx) => (
+                                <tr key={`p-prod-${r.id}-${pIdx}`}>
+                                  <td className="py-2 px-2.5 text-[#6B5B53]">{p.stage || '-'}</td>
+                                  <td className="py-2 px-2.5 text-[#231A16]">{p.name}</td>
+                                  <td className="py-2 px-2.5 text-[#6B5B53]">
+                                    {p.costType === 'hourly' ? 'Tarif/Jam' : 'Tetap'}
+                                  </td>
+                                  <td className="py-2 px-2.5 text-right tabular-nums text-[#4A3D36]">
+                                    {p.costType === 'hourly' ? `${p.minutes} mnt` : '-'}
+                                  </td>
+                                  <td className="py-2 px-2.5 text-right tabular-nums text-[#4A3D36]">
+                                    {formatRp(p.rateOrCost)}
+                                  </td>
+                                  <td className="py-2 px-2.5 text-right font-semibold tabular-nums text-[#231A16]">
+                                    {formatRp(p.actualCost)}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
                         </div>
-                        <div>
-                          <p className="text-[#6B5B53]">Kemasan</p>
-                          <p className="font-semibold text-[#231A16]">
-                            {formatRp(s.subPacking)}
-                          </p>
-                        </div>
-                        <div>
-                          <p className="text-[#6B5B53]">
-                            Pengolahan ({r.isTimerMode ? `${r.prodMinutes} mnt` : 'manual'})
-                          </p>
-                          <p className="font-semibold text-[#231A16]">
-                            {formatRp(s.subProduction)}
-                          </p>
-                        </div>
-                        <div>
-                          <p className="text-[#6B5B53]">Total Modal Batch</p>
-                          <p className="font-bold text-[#9C5312]">{formatRp(s.totalBatch)}</p>
-                        </div>
-                        <div>
-                          <p className="text-[#6B5B53]">HPP / pcs</p>
-                          <p className="font-bold text-[#231A16]">{formatRp(s.hppUnit)}</p>
-                        </div>
-                        <div>
-                          <p className="text-[#6B5B53]">
-                            Harga Jual (Margin {r.marginPercent}%)
-                          </p>
-                          <p className="font-bold text-[#9C5312]">
-                            {formatRp(s.recommendedPrice)}
-                          </p>
+                      )}
+
+                      <div className="recipe-print-avoid-break bg-[#FDFBF7] border border-[#EAE0D2] rounded-xl p-4 space-y-2 text-xs">
+                        <h3 className="font-display text-base font-semibold text-[#231A16]">
+                          Ringkasan Modal &amp; Harga Jual
+                        </h3>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 tabular-nums pt-1">
+                          <div>
+                            <p className="text-[#6B5B53]">Bahan Baku</p>
+                            <p className="font-semibold text-[#231A16]">
+                              {formatRp(s.subIngredients)}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-[#6B5B53]">Kemasan</p>
+                            <p className="font-semibold text-[#231A16]">
+                              {formatRp(s.subPacking)}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-[#6B5B53]">
+                              Pengolahan ({s.hasTimedRow ? formatDurationLabel(s.totalMinutes) : 'tetap'})
+                            </p>
+                            <p className="font-semibold text-[#231A16]">
+                              {formatRp(s.subProduction)}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-[#6B5B53]">Total Modal Batch</p>
+                            <p className="font-bold text-[#9C5312]">{formatRp(s.totalBatch)}</p>
+                          </div>
+                          <div>
+                            <p className="text-[#6B5B53]">HPP / pcs</p>
+                            <p className="font-bold text-[#231A16]">{formatRp(s.hppUnit)}</p>
+                          </div>
+                          <div>
+                            <p className="text-[#6B5B53]">
+                              Harga Jual (Margin {r.marginPercent}%)
+                            </p>
+                            <p className="font-bold text-[#9C5312]">
+                              {formatRp(s.recommendedPrice)}
+                            </p>
+                          </div>
                         </div>
                       </div>
-                    </div>
+                    </>
+                  ) : (
+                    s.resolvedProduction.some((p) => p.costType === 'hourly' && p.minutes > 0) && (
+                      <div className="recipe-print-avoid-break space-y-2">
+                        <h3 className="font-display text-base font-semibold text-[#231A16]">
+                          Jadwal Waktu Produksi
+                        </h3>
+                        <table className="w-full text-left border-collapse text-xs">
+                          <thead>
+                            <tr className="border-b border-[#EAE0D2] bg-[#F7F1E7] text-[#4A3D36]">
+                              <th className="py-2 px-2.5 font-semibold w-44">Tahap</th>
+                              <th className="py-2 px-2.5 font-semibold">Aktivitas / Komponen</th>
+                              <th className="py-2 px-2.5 font-semibold w-28 text-right">Durasi</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#F3ECE1]">
+                            {s.resolvedProduction
+                              .filter((p) => p.costType === 'hourly' && p.minutes > 0)
+                              .map((p, pIdx) => (
+                                <tr key={`p-sched-${r.id}-${pIdx}`}>
+                                  <td className="py-2 px-2.5 text-[#6B5B53]">{p.stage || '-'}</td>
+                                  <td className="py-2 px-2.5 text-[#231A16]">{p.name}</td>
+                                  <td className="py-2 px-2.5 text-right tabular-nums text-[#231A16]">
+                                    {p.minutes} mnt
+                                  </td>
+                                </tr>
+                              ))}
+                            <tr className="bg-[#FDFBF7] font-semibold">
+                              <td className="py-2 px-2.5 text-[#231A16]" colSpan={2}>
+                                Total Gabungan Durasi
+                              </td>
+                              <td className="py-2 px-2.5 text-right tabular-nums text-[#9C5312]">
+                                {formatDurationLabel(s.totalMinutes)}
+                              </td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+                    )
                   )}
 
                   {/* Cara Membuat */}

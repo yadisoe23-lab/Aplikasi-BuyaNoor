@@ -22,17 +22,24 @@ import {
   Loader2,
   Check,
 } from 'lucide-react';
-import type {
-  BmhpItem,
-  HppDraft,
-  HppIngredientRow,
-  HppProductionRow,
-  HppRecipe,
-  HppRecipeStatus,
-  ProductCategory,
+import {
+  DEFAULT_PRODUCTION_STAGES,
+  type BmhpItem,
+  type HppDraft,
+  type HppIngredientRow,
+  type HppProductionCostType,
+  type HppProductionRow,
+  type HppRecipe,
+  type HppRecipeStatus,
+  type ProductCategory,
 } from '../types';
 import { formatRp } from '../lib/format';
-import { getRecipeStatusLabel } from '../lib/recipeExport';
+import {
+  computeTotalProductionMinutes,
+  formatDurationLabel,
+  getRecipeStatusLabel,
+  resolveProductionRows,
+} from '../lib/recipeExport';
 import { RecipeCollectionPanel } from '../components/RecipeCollectionPanel';
 
 interface HppCalculatorViewProps {
@@ -106,10 +113,44 @@ const DEFAULT_PACKING: HppIngredientRow[] = [
 ];
 
 const DEFAULT_PRODUCTION: HppProductionRow[] = [
-  { name: 'Pemakaian Gas LPG (Oven)', rateOrCost: 3500 },
-  { name: 'Listrik (Mixer & Lampu)', rateOrCost: 2500 },
-  { name: 'Tenaga Kerja (Pembuat)', rateOrCost: 15000 },
+  {
+    name: 'Listrik (Mixer Adonan)',
+    stage: 'Persiapan & Adonan',
+    costType: 'hourly',
+    minutes: 20,
+    rateOrCost: 2500,
+  },
+  {
+    name: 'Pemakaian Gas LPG (Oven)',
+    stage: 'Memasak / Memanggang',
+    costType: 'hourly',
+    minutes: 35,
+    rateOrCost: 4500,
+  },
+  {
+    name: 'Tenaga Kerja (Pembuat)',
+    stage: 'Tenaga Kerja',
+    costType: 'hourly',
+    minutes: 55,
+    rateOrCost: 15000,
+  },
 ];
+
+const INITIAL_PROD_KEYS = DEFAULT_PRODUCTION.map((_, i) => `init-prod-${i + 1}`);
+
+function normalizeProdRowsForState(
+  rows: HppProductionRow[] | undefined,
+  legacyIsTimerMode: boolean,
+  legacyProdMinutes: number
+): HppProductionRow[] {
+  return resolveProductionRows(rows, legacyIsTimerMode, legacyProdMinutes).map((r) => ({
+    name: r.name,
+    rateOrCost: r.rateOrCost,
+    stage: r.stage,
+    costType: r.costType,
+    minutes: r.costType === 'hourly' ? r.minutes : 0,
+  }));
+}
 
 export function HppCalculatorView({
   storeName,
@@ -132,11 +173,11 @@ export function HppCalculatorView({
   const [category, setCategory] = useState<ProductCategory>(categories[0] || 'Cookies');
   const [yieldQty, setYieldQty] = useState(20);
   const [marginPercent, setMarginPercent] = useState(60);
-  const [prodMinutes, setProdMinutes] = useState(45);
-  const [isTimerMode, setIsTimerMode] = useState(true);
   const [ingredients, setIngredients] = useState<HppIngredientRow[]>(DEFAULT_INGREDIENTS);
   const [packing, setPacking] = useState<HppIngredientRow[]>(DEFAULT_PACKING);
   const [production, setProduction] = useState<HppProductionRow[]>(DEFAULT_PRODUCTION);
+  const [prodKeys, setProdKeys] = useState<string[]>(INITIAL_PROD_KEYS);
+  const [rowTimers, setRowTimers] = useState<Record<string, { running: boolean; seconds: number }>>({});
   const [instructions, setInstructions] = useState<string[]>([]);
   const [prepNotes, setPrepNotes] = useState('');
   const [newStepDraft, setNewStepDraft] = useState('');
@@ -145,13 +186,29 @@ export function HppCalculatorView({
   const [activeRecipeId, setActiveRecipeId] = useState<string | null>(null);
   const [activeRecipeStatus, setActiveRecipeStatus] = useState<HppRecipeStatus>('rencana');
 
+  const prodKeySeqRef = useRef(10);
+  const prodKeysRef = useRef<string[]>(INITIAL_PROD_KEYS);
+  const rowTimersRef = useRef<Record<string, { running: boolean; seconds: number }>>({});
+  const hydratedRef = useRef(false);
+
+  useEffect(() => {
+    prodKeysRef.current = prodKeys;
+  }, [prodKeys]);
+
+  useEffect(() => {
+    rowTimersRef.current = rowTimers;
+  }, [rowTimers]);
+
+  const makeProdKey = () => {
+    prodKeySeqRef.current += 1;
+    return `prod-${prodKeySeqRef.current}`;
+  };
+
   const serializeForm = (snapshot: {
     name: string;
     category: string;
     yieldQty: number;
     marginPercent: number;
-    prodMinutes: number;
-    isTimerMode: boolean;
     ingredients: HppIngredientRow[];
     packing: HppIngredientRow[];
     production: HppProductionRow[];
@@ -165,8 +222,6 @@ export function HppCalculatorView({
       category: categories[0] || 'Cookies',
       yieldQty: 20,
       marginPercent: 60,
-      prodMinutes: 45,
-      isTimerMode: true,
       ingredients: DEFAULT_INGREDIENTS,
       packing: DEFAULT_PACKING,
       production: DEFAULT_PRODUCTION,
@@ -182,30 +237,21 @@ export function HppCalculatorView({
         category,
         yieldQty,
         marginPercent,
-        prodMinutes,
-        isTimerMode,
         ingredients,
         packing,
         production,
         instructions,
         prepNotes,
       }),
-    [
-      prodName,
-      category,
-      yieldQty,
-      marginPercent,
-      prodMinutes,
-      isTimerMode,
-      ingredients,
-      packing,
-      production,
-      instructions,
-      prepNotes,
-    ]
+    [prodName, category, yieldQty, marginPercent, ingredients, packing, production, instructions, prepNotes]
   );
 
   const isDirty = currentFormSnapshot !== cleanSnapshot || newStepDraft.trim().length > 0;
+  const runningTimerCount = useMemo(
+    () => Object.values(rowTimers).filter((t) => t.running).length,
+    [rowTimers]
+  );
+  const hasRunningTimer = runningTimerCount > 0;
 
   const [deductBmhp, setDeductBmhp] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -215,14 +261,8 @@ export function HppCalculatorView({
   const [saveRecipeStatus, setSaveRecipeStatus] = useState<HppRecipeStatus>('rencana');
   const [savingToCollection, setSavingToCollection] = useState(false);
 
-  // Konfirmasi sebelum memanggil resep lain saat ada perubahan belum disimpan
+  // Konfirmasi sebelum memanggil resep lain saat ada perubahan belum disimpan / timer aktif
   const [pendingLoadRecipe, setPendingLoadRecipe] = useState<HppRecipe | null>(null);
-
-  // Live timer state
-  const [timerRunning, setTimerRunning] = useState(false);
-  const [timerSeconds, setTimerSeconds] = useState(0);
-  const timerRef = useRef<number | null>(null);
-  const hydratedRef = useRef(false);
 
   const activeRecipe = useMemo(
     () => (activeRecipeId ? recipes.find((r) => r.id === activeRecipeId) ?? null : null),
@@ -250,8 +290,6 @@ export function HppCalculatorView({
       const nextCategory = savedDraft.category || categories[0] || 'Cookies';
       const nextYieldQty = Math.max(1, savedDraft.yieldQty || 20);
       const nextMarginPercent = Math.max(0, savedDraft.marginPercent ?? 60);
-      const nextProdMinutes = Math.max(0, savedDraft.prodMinutes ?? 45);
-      const nextIsTimerMode = savedDraft.isTimerMode ?? true;
       const nextIngredients = Array.isArray(savedDraft.ingredients)
         ? savedDraft.ingredients
         : DEFAULT_INGREDIENTS;
@@ -259,26 +297,29 @@ export function HppCalculatorView({
         ? savedDraft.packing
         : DEFAULT_PACKING;
       const nextProduction = Array.isArray(savedDraft.production)
-        ? savedDraft.production
+        ? normalizeProdRowsForState(
+            savedDraft.production,
+            savedDraft.isTimerMode ?? true,
+            savedDraft.prodMinutes ?? 45
+          )
         : DEFAULT_PRODUCTION;
+      const nextKeys = nextProduction.map(() => makeProdKey());
 
       setProdName(nextName);
       setCategory(nextCategory);
       setYieldQty(nextYieldQty);
       setMarginPercent(nextMarginPercent);
-      setProdMinutes(nextProdMinutes);
-      setIsTimerMode(nextIsTimerMode);
       setIngredients(nextIngredients);
       setPacking(nextPacking);
       setProduction(nextProduction);
+      setProdKeys(nextKeys);
+      setRowTimers({});
       setCleanSnapshot(
         serializeForm({
           name: nextName,
           category: nextCategory,
           yieldQty: nextYieldQty,
           marginPercent: nextMarginPercent,
-          prodMinutes: nextProdMinutes,
-          isTimerMode: nextIsTimerMode,
           ingredients: nextIngredients,
           packing: nextPacking,
           production: nextProduction,
@@ -289,23 +330,47 @@ export function HppCalculatorView({
     }
   }, [savedDraft, categories]);
 
+  // Satu interval ringan untuk seluruh stopwatch aktif (tidak menulis ke Firestore per detik)
   useEffect(() => {
-    if (!timerRunning) {
-      if (timerRef.current) window.clearInterval(timerRef.current);
-      timerRef.current = null;
-      return;
-    }
-    timerRef.current = window.setInterval(() => {
-      setTimerSeconds((prev) => {
-        const next = prev + 1;
-        setProdMinutes(Math.max(1, Math.ceil(next / 60)));
-        return next;
+    if (!hasRunningTimer) return;
+    const id = window.setInterval(() => {
+      const current = rowTimersRef.current;
+      const nextTimers: Record<string, { running: boolean; seconds: number }> = { ...current };
+      const minuteUpdates: Record<string, number> = {};
+      let anyChanged = false;
+
+      Object.keys(current).forEach((key) => {
+        const entry = current[key];
+        if (entry?.running) {
+          const nextSeconds = entry.seconds + 1;
+          nextTimers[key] = { running: true, seconds: nextSeconds };
+          const nextMin = Math.max(1, Math.ceil(nextSeconds / 60));
+          minuteUpdates[key] = nextMin;
+          anyChanged = true;
+        }
+      });
+
+      if (!anyChanged) return;
+      rowTimersRef.current = nextTimers;
+      setRowTimers(nextTimers);
+
+      const activeKeys = prodKeysRef.current;
+      setProduction((prev) => {
+        let mutated = false;
+        const next = prev.map((row, idx) => {
+          const key = activeKeys[idx];
+          const nextMin = key ? minuteUpdates[key] : undefined;
+          if (nextMin !== undefined && row.costType !== 'fixed' && row.minutes !== nextMin) {
+            mutated = true;
+            return { ...row, minutes: nextMin };
+          }
+          return row;
+        });
+        return mutated ? next : prev;
       });
     }, 1000);
-    return () => {
-      if (timerRef.current) window.clearInterval(timerRef.current);
-    };
-  }, [timerRunning]);
+    return () => window.clearInterval(id);
+  }, [hasRunningTimer]);
 
   const formatTimer = (secs: number) => {
     const h = String(Math.floor(secs / 3600)).padStart(2, '0');
@@ -317,10 +382,10 @@ export function HppCalculatorView({
   const summary = useMemo(() => {
     const subIng = ingredients.reduce((s, r) => s + (Number(r.cost) || 0), 0);
     const subPack = packing.reduce((s, r) => s + (Number(r.cost) || 0), 0);
-    const subProd = production.reduce((s, r) => {
-      const rate = Number(r.rateOrCost) || 0;
-      return s + (isTimerMode ? (prodMinutes / 60) * rate : rate);
-    }, 0);
+    const resolvedProduction = resolveProductionRows(production, true, 0);
+    const totalMinutes = computeTotalProductionMinutes(resolvedProduction);
+    const hasTimedRow = resolvedProduction.some((r) => r.costType === 'hourly');
+    const subProd = resolvedProduction.reduce((s, r) => s + r.actualCost, 0);
     const totalBatch = subIng + subPack + subProd;
     const safeYield = Math.max(1, Number(yieldQty) || 1);
     const hppUnit = totalBatch / safeYield;
@@ -337,8 +402,76 @@ export function HppCalculatorView({
       recommendedPrice,
       profitUnit,
       totalBatchProfit,
+      resolvedProduction,
+      totalMinutes,
+      hasTimedRow,
     };
-  }, [ingredients, packing, production, isTimerMode, prodMinutes, yieldQty, marginPercent]);
+  }, [ingredients, packing, production, yieldQty, marginPercent]);
+
+  const updateProductionRow = (idx: number, patch: Partial<HppProductionRow>) => {
+    setProduction((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+  };
+
+  const handleProductionCostTypeChange = (
+    idx: number,
+    nextType: HppProductionCostType
+  ) => {
+    const key = prodKeys[idx];
+    if (nextType === 'fixed' && key) {
+      setRowTimers((prev) => {
+        if (!prev[key]?.running) return prev;
+        return { ...prev, [key]: { ...prev[key], running: false } };
+      });
+    }
+    updateProductionRow(idx, { costType: nextType });
+  };
+
+  const addProductionRow = () => {
+    const nextKey = makeProdKey();
+    setProduction((prev) => [
+      ...prev,
+      {
+        name: 'Biaya Produksi Baru',
+        stage: '',
+        costType: 'hourly',
+        minutes: 15,
+        rateOrCost: 5000,
+      },
+    ]);
+    setProdKeys((prev) => [...prev, nextKey]);
+  };
+
+  const removeProductionRow = (idx: number) => {
+    const key = prodKeys[idx];
+    setProduction((prev) => prev.filter((_, i) => i !== idx));
+    setProdKeys((prev) => prev.filter((_, i) => i !== idx));
+    if (key) {
+      setRowTimers((prev) => {
+        if (!(key in prev)) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    }
+  };
+
+  const toggleRowTimer = (key: string) => {
+    setRowTimers((prev) => {
+      const existing = prev[key] ?? { running: false, seconds: 0 };
+      return {
+        ...prev,
+        [key]: { ...existing, running: !existing.running },
+      };
+    });
+  };
+
+  const resetRowTimer = (idx: number, key: string) => {
+    setRowTimers((prev) => ({
+      ...prev,
+      [key]: { running: false, seconds: 0 },
+    }));
+    updateProductionRow(idx, { minutes: 0 });
+  };
 
   const bahanOptions = bmhpItems.filter((b) => b.type === 'bahan');
   const kemasanOptions = bmhpItems.filter((b) => b.type === 'kemasan');
@@ -403,8 +536,8 @@ export function HppCalculatorView({
         category,
         yieldQty: Math.max(1, Number(yieldQty) || 1),
         marginPercent: Math.max(0, Number(marginPercent) || 0),
-        prodMinutes: Math.max(0, Number(prodMinutes) || 0),
-        isTimerMode,
+        prodMinutes: summary.totalMinutes,
+        isTimerMode: summary.hasTimedRow,
         ingredients,
         packing,
         production,
@@ -419,31 +552,30 @@ export function HppCalculatorView({
     const nextCategory = recipe.category || categories[0] || 'Cookies';
     const nextYieldQty = Math.max(1, Number(recipe.yieldQty) || 1);
     const nextMarginPercent = Math.max(0, Number(recipe.marginPercent) || 0);
-    const nextProdMinutes = Math.max(0, Number(recipe.prodMinutes) || 0);
-    const nextIsTimerMode = Boolean(recipe.isTimerMode);
     const nextIngredients = Array.isArray(recipe.ingredients)
       ? recipe.ingredients.map((r) => ({ ...r }))
       : [];
     const nextPacking = Array.isArray(recipe.packing)
       ? recipe.packing.map((r) => ({ ...r }))
       : [];
-    const nextProduction = Array.isArray(recipe.production)
-      ? recipe.production.map((r) => ({ ...r }))
-      : [];
+    const nextProduction = normalizeProdRowsForState(
+      recipe.production,
+      Boolean(recipe.isTimerMode),
+      Number(recipe.prodMinutes) || 0
+    );
+    const nextKeys = nextProduction.map(() => makeProdKey());
     const nextInstructions = Array.isArray(recipe.instructions) ? [...recipe.instructions] : [];
     const nextPrepNotes = recipe.prepNotes || '';
 
-    setTimerRunning(false);
-    setTimerSeconds(0);
+    setRowTimers({});
     setProdName(recipe.name);
     setCategory(nextCategory);
     setYieldQty(nextYieldQty);
     setMarginPercent(nextMarginPercent);
-    setProdMinutes(nextProdMinutes);
-    setIsTimerMode(nextIsTimerMode);
     setIngredients(nextIngredients);
     setPacking(nextPacking);
     setProduction(nextProduction);
+    setProdKeys(nextKeys);
     setInstructions(nextInstructions);
     setPrepNotes(nextPrepNotes);
     setNewStepDraft('');
@@ -456,8 +588,6 @@ export function HppCalculatorView({
         category: nextCategory,
         yieldQty: nextYieldQty,
         marginPercent: nextMarginPercent,
-        prodMinutes: nextProdMinutes,
-        isTimerMode: nextIsTimerMode,
         ingredients: nextIngredients,
         packing: nextPacking,
         production: nextProduction,
@@ -470,7 +600,7 @@ export function HppCalculatorView({
   };
 
   const requestLoadRecipe = (recipe: HppRecipe) => {
-    if (isDirty) {
+    if (isDirty || hasRunningTimer) {
       setPendingLoadRecipe(recipe);
       return;
     }
@@ -504,8 +634,8 @@ export function HppCalculatorView({
           status: saveRecipeStatus,
           yieldQty: Math.max(1, Number(yieldQty) || 1),
           marginPercent: Math.max(0, Number(marginPercent) || 0),
-          prodMinutes: Math.max(0, Number(prodMinutes) || 0),
-          isTimerMode,
+          prodMinutes: summary.totalMinutes,
+          isTimerMode: summary.hasTimedRow,
           ingredients,
           packing,
           production,
@@ -531,8 +661,6 @@ export function HppCalculatorView({
             category,
             yieldQty,
             marginPercent,
-            prodMinutes,
-            isTimerMode,
             ingredients,
             packing,
             production,
@@ -576,8 +704,8 @@ export function HppCalculatorView({
         category,
         yieldQty: Math.max(1, Number(yieldQty) || 1),
         marginPercent: Math.max(0, Number(marginPercent) || 0),
-        prodMinutes: Math.max(0, Number(prodMinutes) || 0),
-        isTimerMode,
+        prodMinutes: summary.totalMinutes,
+        isTimerMode: summary.hasTimedRow,
         ingredients,
         packing,
         production,
@@ -1055,147 +1183,252 @@ export function HppCalculatorView({
             </div>
           </div>
 
-          {/* 3. Pengolahan & Timer Produksi */}
+          {/* 3. Pengolahan & Durasi Produksi per Komponen */}
           <div className="bg-white border border-[#EAE0D2] rounded-2xl p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="font-semibold text-sm text-[#231A16]">
                   3. Biaya Pengolahan &amp; Produksi
                 </h3>
-                <p className="text-xs text-[#6B5B53] tabular-nums">
-                  Subtotal: <span className="font-semibold text-[#BE123C]">{formatRp(summary.subProd)}</span>
+                <p className="text-xs text-[#6B5B53] tabular-nums mt-0.5 flex flex-wrap items-center gap-1.5">
+                  <span>
+                    Subtotal:{' '}
+                    <span className="font-semibold text-[#BE123C]">{formatRp(summary.subProd)}</span>
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    Total Durasi:{' '}
+                    <span className="font-semibold text-[#231A16]">
+                      {summary.hasTimedRow
+                        ? formatDurationLabel(summary.totalMinutes)
+                        : 'Biaya tetap'}
+                    </span>
+                  </span>
+                  {runningTimerCount > 0 && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-semibold text-[#BE123C]">
+                        {runningTimerCount} stopwatch berjalan
+                      </span>
+                    </>
+                  )}
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsTimerMode((v) => !v)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#EAE0D2] bg-[#FDFBF7] hover:bg-[#F7F1E7] text-xs font-semibold text-[#231A16] cursor-pointer"
-                >
-                  {isTimerMode ? <Clock className="w-3.5 h-3.5" /> : <PenLine className="w-3.5 h-3.5" />}
-                  {isTimerMode ? 'Mode: Timer' : 'Mode: Manual'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setProduction((prev) => [...prev, { name: 'Biaya Produksi Baru', rateOrCost: 5000 }])
-                  }
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#BE123C] hover:bg-rose-800 text-white text-xs font-semibold cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  Baris
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={addProductionRow}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#BE123C] hover:bg-rose-800 text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Baris
+              </button>
             </div>
 
-            {isTimerMode && (
-              <div className="bg-[#FDFBF7] border border-[#EAE0D2] rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5">
-                  <label htmlFor="prod-minutes" className="text-xs font-semibold text-[#4A3D36] whitespace-nowrap">
-                    Durasi Produksi (menit):
-                  </label>
-                  <input
-                    id="prod-minutes"
-                    type="number"
-                    min={0}
-                    value={prodMinutes}
-                    onChange={(e) => setProdMinutes(Math.max(0, Number(e.target.value) || 0))}
-                    className="w-20 rounded-lg border border-[#E2D6C5] bg-white px-2.5 py-1.5 text-xs font-bold tabular-nums text-[#BE123C] outline-none"
-                  />
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="font-mono text-xs font-semibold text-[#231A16] bg-white border border-[#EAE0D2] rounded-lg px-2.5 py-1.5 tabular-nums">
-                    {formatTimer(timerSeconds)}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setTimerRunning((v) => !v)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#BE123C] hover:bg-rose-800 text-white text-xs font-semibold cursor-pointer"
-                  >
-                    {timerRunning ? <Square className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-                    {timerRunning ? 'Stop' : 'Mulai'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setTimerRunning(false);
-                      setTimerSeconds(0);
-                      setProdMinutes(45);
-                    }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#EAE0D2] bg-white hover:bg-[#F7F1E7] text-xs font-medium text-[#6B5B53] cursor-pointer"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    Reset
-                  </button>
-                </div>
+            {production.length === 0 ? (
+              <div className="py-6 text-center text-xs text-[#6B5B53] border-t border-[#F3ECE1]">
+                Belum ada komponen biaya pengolahan. Klik <span className="font-semibold text-[#231A16]">+ Baris</span> untuk menambahkan.
               </div>
-            )}
+            ) : (
+              <div className="divide-y divide-[#F3ECE1] border-t border-[#EAE0D2]">
+                {production.map((row, idx) => {
+                  const rowKey = prodKeys[idx] ?? `fallback-${idx}`;
+                  const resolved = summary.resolvedProduction[idx];
+                  const isHourly = (resolved?.costType ?? 'hourly') === 'hourly';
+                  const rowMinutes = resolved?.minutes ?? 0;
+                  const actual = resolved?.actualCost ?? 0;
+                  const timer = rowTimers[rowKey] ?? { running: false, seconds: 0 };
+                  const rowStage = row.stage ?? '';
+                  const stageChoices =
+                    rowStage && !DEFAULT_PRODUCTION_STAGES.includes(rowStage)
+                      ? [...DEFAULT_PRODUCTION_STAGES, rowStage]
+                      : DEFAULT_PRODUCTION_STAGES;
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-left min-w-[460px]">
-                <thead className="text-xs text-[#6B5B53] border-b border-[#EAE0D2]">
-                  <tr>
-                    <th className="pb-2 font-medium">Komponen Biaya</th>
-                    <th className="pb-2 font-medium w-36 text-right">
-                      {isTimerMode ? 'Tarif / Jam (Rp)' : 'Biaya Manual (Rp)'}
-                    </th>
-                    <th className="pb-2 font-medium w-32 text-right">Biaya Aktual</th>
-                    <th className="pb-2 w-10" />
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#F3ECE1]">
-                  {production.map((row, idx) => {
-                    const actual = isTimerMode ? (prodMinutes / 60) * row.rateOrCost : row.rateOrCost;
-                    return (
-                      <tr key={`prod-${idx}`}>
-                        <td className="py-2 pr-2">
+                  return (
+                    <div key={rowKey} className="py-3.5 space-y-2.5">
+                      {/* Baris atas: Nama Komponen, Tahap, Tipe Biaya, Hapus */}
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                        <div className="sm:col-span-5">
+                          <label
+                            htmlFor={`prod-name-${rowKey}`}
+                            className="block text-[11px] font-medium text-[#6B5B53] mb-1"
+                          >
+                            Komponen Biaya
+                          </label>
                           <input
+                            id={`prod-name-${rowKey}`}
                             type="text"
                             value={row.name}
                             onChange={(e) =>
-                              setProduction((prev) =>
-                                prev.map((r, i) => (i === idx ? { ...r, name: e.target.value } : r))
-                              )
+                              updateProductionRow(idx, { name: e.target.value })
                             }
-                            className="w-full rounded-lg border border-[#EAE0D2] px-2.5 py-1.5 text-xs text-[#231A16] outline-none focus:border-[#BE123C]"
+                            placeholder="Contoh: Gas LPG (Oven)"
+                            className="w-full rounded-lg border border-[#EAE0D2] bg-white px-2.5 py-1.5 text-xs text-[#231A16] outline-none focus:border-[#BE123C]"
                           />
-                        </td>
-                        <td className="py-2 pr-2">
-                          <input
-                            type="number"
-                            min={0}
-                            value={row.rateOrCost}
+                        </div>
+
+                        <div className="sm:col-span-4">
+                          <label
+                            htmlFor={`prod-stage-${rowKey}`}
+                            className="block text-[11px] font-medium text-[#6B5B53] mb-1"
+                          >
+                            Tahap (Opsional)
+                          </label>
+                          <select
+                            id={`prod-stage-${rowKey}`}
+                            value={rowStage}
                             onChange={(e) =>
-                              setProduction((prev) =>
-                                prev.map((r, i) =>
-                                  i === idx ? { ...r, rateOrCost: Number(e.target.value) || 0 } : r
-                                )
+                              updateProductionRow(idx, { stage: e.target.value })
+                            }
+                            className="w-full rounded-lg border border-[#EAE0D2] bg-[#FDFBF7] px-2.5 py-1.5 text-xs text-[#231A16] outline-none focus:border-[#BE123C]"
+                          >
+                            <option value="">Tanpa tahap</option>
+                            {stageChoices.map((st) => (
+                              <option key={st} value={st}>
+                                {st}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="sm:col-span-2">
+                          <label
+                            htmlFor={`prod-type-${rowKey}`}
+                            className="block text-[11px] font-medium text-[#6B5B53] mb-1"
+                          >
+                            Tipe Biaya
+                          </label>
+                          <select
+                            id={`prod-type-${rowKey}`}
+                            value={isHourly ? 'hourly' : 'fixed'}
+                            onChange={(e) =>
+                              handleProductionCostTypeChange(
+                                idx,
+                                e.target.value === 'fixed' ? 'fixed' : 'hourly'
                               )
                             }
-                            className="w-full rounded-lg border border-[#EAE0D2] px-2.5 py-1.5 text-xs font-semibold tabular-nums text-right text-[#231A16] outline-none focus:border-[#BE123C]"
-                          />
-                        </td>
-                        <td className="py-2 pr-2 text-right text-xs font-semibold tabular-nums text-[#231A16]">
-                          {formatRp(actual)}
-                        </td>
-                        <td className="py-2 text-right">
+                            className="w-full rounded-lg border border-[#EAE0D2] bg-[#FDFBF7] px-2 py-1.5 text-xs font-medium text-[#231A16] outline-none focus:border-[#BE123C]"
+                          >
+                            <option value="hourly">Tarif/Jam</option>
+                            <option value="fixed">Tetap</option>
+                          </select>
+                        </div>
+
+                        <div className="sm:col-span-1 flex sm:justify-end">
                           <button
                             type="button"
-                            onClick={() => setProduction((prev) => prev.filter((_, i) => i !== idx))}
-                            className="p-1.5 text-[#8E7D74] hover:text-[#B91C1C] cursor-pointer"
+                            onClick={() => removeProductionRow(idx)}
+                            className="p-1.5 text-[#8E7D74] hover:text-[#B91C1C] cursor-pointer rounded-lg hover:bg-rose-50 transition-colors"
                             aria-label="Hapus baris biaya produksi"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-            <p className="text-xs text-[#6B5B53]">
-              Acuan UMKM rumahan: Gas LPG oven ±Rp 3.000–5.000/jam, listrik mixer ±Rp 2.000–4.000/jam, tenaga kerja ±Rp 15.000–25.000/jam.
+                        </div>
+                      </div>
+
+                      {/* Baris bawah: Durasi & Stopwatch mandiri, Tarif/Nominal, Biaya Aktual */}
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                        <div className="sm:col-span-6">
+                          {isHourly ? (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={10000}
+                                  value={rowMinutes}
+                                  onChange={(e) =>
+                                    updateProductionRow(idx, {
+                                      minutes: Math.max(
+                                        0,
+                                        Math.min(10000, Number(e.target.value) || 0)
+                                      ),
+                                    })
+                                  }
+                                  aria-label={`Durasi menit untuk ${row.name}`}
+                                  className="w-16 rounded-lg border border-[#E2D6C5] bg-[#FDFBF7] px-2 py-1.5 text-xs font-bold tabular-nums text-[#BE123C] text-right outline-none focus:border-[#BE123C]"
+                                />
+                                <span className="text-[11px] text-[#6B5B53]">mnt</span>
+                              </div>
+
+                              <span className="font-mono text-[11px] font-semibold text-[#231A16] bg-[#FDFBF7] border border-[#EAE0D2] rounded-lg px-2 py-1.5 tabular-nums">
+                                {formatTimer(timer.seconds)}
+                              </span>
+
+                              <button
+                                type="button"
+                                onClick={() => toggleRowTimer(rowKey)}
+                                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                                  timer.running
+                                    ? 'bg-[#231A16] hover:bg-[#3A2C25] text-white'
+                                    : 'bg-[#BE123C] hover:bg-rose-800 text-white'
+                                }`}
+                              >
+                                {timer.running ? (
+                                  <Square className="w-2.5 h-2.5" />
+                                ) : (
+                                  <Play className="w-2.5 h-2.5" />
+                                )}
+                                {timer.running ? 'Stop' : 'Mulai'}
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => resetRowTimer(idx, rowKey)}
+                                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-[#EAE0D2] bg-white hover:bg-[#F7F1E7] text-[11px] font-medium text-[#6B5B53] cursor-pointer whitespace-nowrap"
+                                aria-label={`Reset timer ${row.name}`}
+                                title="Reset timer dan menit baris ini"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                              </button>
+                            </div>
+                          ) : (
+                            <p className="text-[11px] text-[#6B5B53] py-1.5 flex items-center gap-1.5">
+                              <PenLine className="w-3 h-3 shrink-0" />
+                              <span>Biaya tetap per batch (tidak dihitung dari durasi)</span>
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="sm:col-span-3">
+                          <label
+                            htmlFor={`prod-rate-${rowKey}`}
+                            className="block text-[11px] font-medium text-[#6B5B53] mb-1 sm:text-right"
+                          >
+                            {isHourly ? 'Tarif / Jam (Rp)' : 'Biaya Tetap (Rp)'}
+                          </label>
+                          <input
+                            id={`prod-rate-${rowKey}`}
+                            type="number"
+                            min={0}
+                            value={row.rateOrCost}
+                            onChange={(e) =>
+                              updateProductionRow(idx, {
+                                rateOrCost: Math.max(0, Number(e.target.value) || 0),
+                              })
+                            }
+                            className="w-full rounded-lg border border-[#EAE0D2] bg-white px-2.5 py-1.5 text-xs font-semibold tabular-nums text-right text-[#231A16] outline-none focus:border-[#BE123C]"
+                          />
+                        </div>
+
+                        <div className="sm:col-span-3 sm:text-right">
+                          <p className="text-[11px] font-medium text-[#6B5B53] mb-1">
+                            Biaya Aktual
+                          </p>
+                          <p className="text-xs font-bold tabular-nums text-[#231A16] py-1.5">
+                            {formatRp(actual)}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            <p className="text-xs text-[#6B5B53] flex items-start gap-1.5 pt-1">
+              <Clock className="w-3.5 h-3.5 mt-0.5 text-[#9C5312] shrink-0" />
+              <span>
+                Acuan UMKM rumahan: Listrik mixer adonan ±Rp 2.000–4.000/jam, gas LPG oven ±Rp 3.000–5.000/jam, tenaga kerja ±Rp 15.000–25.000/jam. Beberapa stopwatch dapat dijalankan bersamaan.
+              </span>
             </p>
           </div>
 
@@ -1341,9 +1574,11 @@ export function HppCalculatorView({
                 <span>Packing &amp; Kemasan</span>
                 <span className="text-white font-medium">{formatRp(summary.subPack)}</span>
               </div>
-              <div className="flex justify-between text-white/75 tabular-nums">
-                <span>Pengolahan ({isTimerMode ? `${prodMinutes} mnt` : 'manual'})</span>
-                <span className="text-white font-medium">{formatRp(summary.subProd)}</span>
+              <div className="flex justify-between gap-2 text-white/75 tabular-nums">
+                <span>
+                  Pengolahan ({summary.hasTimedRow ? formatDurationLabel(summary.totalMinutes) : 'tetap'})
+                </span>
+                <span className="text-white font-medium shrink-0">{formatRp(summary.subProd)}</span>
               </div>
               <div className="flex justify-between pt-3 border-t border-white/10 font-semibold tabular-nums">
                 <span>Total Modal 1 Batch</span>
@@ -1543,7 +1778,10 @@ export function HppCalculatorView({
                 Ganti isi kalkulator saat ini?
               </h3>
               <p className="text-xs text-[#6B5B53] leading-relaxed">
-                Perubahan yang belum disimpan pada kalkulator akan diganti dengan data resep{' '}
+                {hasRunningTimer
+                  ? 'Stopwatch yang sedang berjalan akan dihentikan dan perubahan'
+                  : 'Perubahan yang belum disimpan'}{' '}
+                pada kalkulator akan diganti dengan data resep{' '}
                 <strong className="font-semibold text-[#231A16]">
                   &ldquo;{pendingLoadRecipe.name}&rdquo;
                 </strong>

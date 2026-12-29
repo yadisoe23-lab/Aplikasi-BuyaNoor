@@ -13,8 +13,83 @@ import {
   TextRun,
   WidthType,
 } from 'docx';
-import type { HppRecipe } from '../types';
+import type { HppProductionCostType, HppProductionRow, HppRecipe } from '../types';
 import { formatRp } from './format';
+
+export interface ResolvedProductionRow {
+  name: string;
+  stage: string;
+  costType: HppProductionCostType;
+  minutes: number;
+  rateOrCost: number;
+  actualCost: number;
+}
+
+export function resolveProductionRow(
+  row: HppProductionRow,
+  legacyIsTimerMode: boolean,
+  legacyProdMinutes: number
+): ResolvedProductionRow {
+  const costType: HppProductionCostType =
+    row.costType === 'fixed' || row.costType === 'hourly'
+      ? row.costType
+      : legacyIsTimerMode
+        ? 'hourly'
+        : 'fixed';
+  const rawMinutes =
+    typeof row.minutes === 'number' && Number.isFinite(row.minutes)
+      ? row.minutes
+      : costType === 'hourly'
+        ? Number(legacyProdMinutes) || 0
+        : 0;
+  const minutes = Math.max(0, Math.min(10000, Math.round(rawMinutes)));
+  const rateOrCost = Math.max(0, Number(row.rateOrCost) || 0);
+  const actualCost = costType === 'hourly' ? (minutes / 60) * rateOrCost : rateOrCost;
+  return {
+    name: String(row.name || '').trim() || 'Komponen Biaya',
+    stage: typeof row.stage === 'string' ? row.stage.trim().slice(0, 40) : '',
+    costType,
+    minutes,
+    rateOrCost,
+    actualCost,
+  };
+}
+
+export function resolveProductionRows(
+  rows: HppProductionRow[] | undefined,
+  legacyIsTimerMode: boolean,
+  legacyProdMinutes: number
+): ResolvedProductionRow[] {
+  if (!Array.isArray(rows)) return [];
+  return rows.map((r) => resolveProductionRow(r, legacyIsTimerMode, legacyProdMinutes));
+}
+
+export function computeTotalProductionMinutes(
+  rows: ResolvedProductionRow[]
+): number {
+  return rows.reduce(
+    (sum, r) => (r.costType === 'hourly' ? sum + r.minutes : sum),
+    0
+  );
+}
+
+export function formatDurationLabel(totalMinutes: number): string {
+  const safe = Math.max(0, Math.round(totalMinutes));
+  if (safe === 0) return '0 menit';
+  if (safe < 60) return `${safe} menit`;
+  const h = Math.floor(safe / 60);
+  const m = safe % 60;
+  return m === 0 ? `${h} jam` : `${h} jam ${m} menit`;
+}
+
+export function formatDurationShort(totalMinutes: number): string {
+  const safe = Math.max(0, Math.round(totalMinutes));
+  if (safe === 0) return '0 mnt';
+  if (safe < 60) return `${safe} mnt`;
+  const h = Math.floor(safe / 60);
+  const m = safe % 60;
+  return m === 0 ? `${h} jam` : `${h}j ${m}m`;
+}
 
 export type RecipeExportMode = 'kitchen' | 'full_hpp';
 
@@ -50,6 +125,13 @@ export function getRecipeStatusLabel(status: HppRecipe['status']): string {
 }
 
 export function computeRecipeSummary(recipe: HppRecipe) {
+  const resolvedProduction = resolveProductionRows(
+    recipe.production,
+    Boolean(recipe.isTimerMode),
+    Number(recipe.prodMinutes) || 0
+  );
+  const totalMinutes = computeTotalProductionMinutes(resolvedProduction);
+  const hasTimedRow = resolvedProduction.some((r) => r.costType === 'hourly');
   const subIngredients =
     typeof recipe.subIngredients === 'number'
       ? recipe.subIngredients
@@ -61,10 +143,7 @@ export function computeRecipeSummary(recipe: HppRecipe) {
   const subProduction =
     typeof recipe.subProduction === 'number'
       ? recipe.subProduction
-      : recipe.production.reduce((s, r) => {
-          const rate = Number(r.rateOrCost) || 0;
-          return s + (recipe.isTimerMode ? (recipe.prodMinutes / 60) * rate : rate);
-        }, 0);
+      : resolvedProduction.reduce((s, r) => s + r.actualCost, 0);
   const totalBatch = subIngredients + subPacking + subProduction;
   const safeYield = Math.max(1, Number(recipe.yieldQty) || 1);
   const hppUnit = Math.round(totalBatch / safeYield);
@@ -79,6 +158,9 @@ export function computeRecipeSummary(recipe: HppRecipe) {
     hppUnit,
     recommendedPrice,
     profitUnit,
+    resolvedProduction,
+    totalMinutes,
+    hasTimedRow,
   };
 }
 
@@ -96,7 +178,8 @@ export function exportRecipesToExcel(options: RecipeExportOptions) {
       Kategori: r.category,
       Status: getRecipeStatusLabel(r.status),
       'Hasil per Batch (pcs)': r.yieldQty,
-      'Durasi Produksi (mnt)': r.isTimerMode ? r.prodMinutes : 0,
+      'Total Durasi (mnt)': s.totalMinutes,
+      'Ringkasan Durasi': s.hasTimedRow ? formatDurationLabel(s.totalMinutes) : 'Biaya Tetap',
       'Jumlah Bahan': r.ingredients.length,
       'Jumlah Kemasan': r.packing.length,
       'Jumlah Langkah': r.instructions.length,
@@ -123,6 +206,7 @@ export function exportRecipesToExcel(options: RecipeExportOptions) {
         { wch: 14 },
         { wch: 18 },
         { wch: 18 },
+        { wch: 18 },
         { wch: 14 },
         { wch: 14 },
         { wch: 14 },
@@ -142,6 +226,7 @@ export function exportRecipesToExcel(options: RecipeExportOptions) {
         { wch: 15 },
         { wch: 20 },
         { wch: 20 },
+        { wch: 18 },
         { wch: 14 },
         { wch: 14 },
         { wch: 14 },
@@ -183,20 +268,20 @@ export function exportRecipesToExcel(options: RecipeExportOptions) {
     XLSX.utils.book_append_sheet(wb, wsMaterials, 'Bahan & Kemasan');
   }
 
-  // Sheet 3: Biaya Pengolahan (hanya mode Lengkap HPP)
+  // Sheet 3: Biaya Pengolahan (Full HPP) atau Jadwal Waktu (Versi Dapur tanpa harga)
   if (isFull) {
     const prodRows: Array<Record<string, string | number>> = [];
     recipes.forEach((r) => {
-      r.production.forEach((p) => {
-        const rate = Number(p.rateOrCost) || 0;
-        const actual = r.isTimerMode ? (r.prodMinutes / 60) * rate : rate;
+      const s = computeRecipeSummary(r);
+      s.resolvedProduction.forEach((p) => {
         prodRows.push({
           'Nama Resep': r.name,
+          Tahap: p.stage || '-',
           Komponen: p.name,
-          'Mode Hitung': r.isTimerMode ? 'Timer (Tarif/Jam)' : 'Manual',
-          'Durasi (mnt)': r.isTimerMode ? r.prodMinutes : 0,
-          'Tarif / Manual (Rp)': Math.round(rate),
-          'Biaya Aktual (Rp)': Math.round(actual),
+          'Tipe Biaya': p.costType === 'hourly' ? 'Tarif / Jam' : 'Biaya Tetap',
+          'Durasi (mnt)': p.costType === 'hourly' ? p.minutes : 0,
+          'Tarif / Biaya Tetap (Rp)': Math.round(p.rateOrCost),
+          'Biaya Aktual (Rp)': Math.round(p.actualCost),
         });
       });
     });
@@ -204,13 +289,34 @@ export function exportRecipesToExcel(options: RecipeExportOptions) {
       const wsProd = XLSX.utils.json_to_sheet(prodRows);
       wsProd['!cols'] = [
         { wch: 28 },
+        { wch: 22 },
         { wch: 28 },
-        { wch: 18 },
+        { wch: 15 },
         { wch: 14 },
-        { wch: 18 },
+        { wch: 22 },
         { wch: 18 },
       ];
       XLSX.utils.book_append_sheet(wb, wsProd, 'Biaya Pengolahan');
+    }
+  } else {
+    const scheduleRows: Array<Record<string, string | number>> = [];
+    recipes.forEach((r) => {
+      const s = computeRecipeSummary(r);
+      s.resolvedProduction
+        .filter((p) => p.costType === 'hourly' && (p.minutes > 0 || p.stage))
+        .forEach((p) => {
+          scheduleRows.push({
+            'Nama Resep': r.name,
+            Tahap: p.stage || '-',
+            'Aktivitas / Komponen': p.name,
+            'Durasi (mnt)': p.minutes,
+          });
+        });
+    });
+    if (scheduleRows.length > 0) {
+      const wsSched = XLSX.utils.json_to_sheet(scheduleRows);
+      wsSched['!cols'] = [{ wch: 28 }, { wch: 22 }, { wch: 32 }, { wch: 14 }];
+      XLSX.utils.book_append_sheet(wb, wsSched, 'Jadwal Waktu');
     }
   }
 
@@ -435,7 +541,7 @@ export async function exportRecipesToWord(options: RecipeExportOptions) {
         spacing: { after: 200 },
         children: [
           new TextRun({
-            text: `Status: ${getRecipeStatusLabel(r.status)}  ·  Hasil: ${r.yieldQty} pcs / batch  ·  Durasi: ${r.isTimerMode ? `${r.prodMinutes} menit` : 'Manual'}`,
+            text: `Status: ${getRecipeStatusLabel(r.status)}  ·  Hasil: ${r.yieldQty} pcs / batch  ·  Total Durasi: ${s.hasTimedRow ? formatDurationLabel(s.totalMinutes) : 'Manual'}`,
             color: '6B5B53',
             size: 19,
             font: 'Calibri',
@@ -538,8 +644,52 @@ export async function exportRecipesToWord(options: RecipeExportOptions) {
       children.push(new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, rows: packRows }));
     }
 
-    // Ringkasan Biaya & Harga (Khusus mode Lengkap HPP)
+    // Jadwal Waktu Dapur (Versi Dapur tanpa harga) atau Rincian Pengolahan & Ringkasan Biaya (Lengkap HPP)
     if (isFull) {
+      if (s.resolvedProduction.length > 0) {
+        children.push(
+          new Paragraph({
+            spacing: { before: 200, after: 80 },
+            children: [
+              new TextRun({
+                text: 'Rincian Biaya Pengolahan & Durasi',
+                bold: true,
+                color: '231A16',
+                size: 23,
+                font: 'Georgia',
+              }),
+            ],
+          })
+        );
+        const prodRows: TableRow[] = [
+          new TableRow({
+            children: [
+              makeCell('Tahap', { bold: true, shade: 'F7F1E7', widthPct: 20 }),
+              makeCell('Komponen', { bold: true, shade: 'F7F1E7', widthPct: 27 }),
+              makeCell('Tipe', { bold: true, shade: 'F7F1E7', widthPct: 14 }),
+              makeCell('Durasi', { bold: true, shade: 'F7F1E7', widthPct: 12, align: AlignmentType.RIGHT }),
+              makeCell('Tarif / Tetap', { bold: true, shade: 'F7F1E7', widthPct: 14, align: AlignmentType.RIGHT }),
+              makeCell('Biaya', { bold: true, shade: 'F7F1E7', widthPct: 13, align: AlignmentType.RIGHT }),
+            ],
+          }),
+        ];
+        s.resolvedProduction.forEach((p) => {
+          prodRows.push(
+            new TableRow({
+              children: [
+                makeCell(p.stage || '-'),
+                makeCell(p.name),
+                makeCell(p.costType === 'hourly' ? 'Tarif/Jam' : 'Tetap'),
+                makeCell(p.costType === 'hourly' ? `${p.minutes} mnt` : '-', { align: AlignmentType.RIGHT }),
+                makeCell(formatRp(p.rateOrCost), { align: AlignmentType.RIGHT }),
+                makeCell(formatRp(p.actualCost), { align: AlignmentType.RIGHT }),
+              ],
+            })
+          );
+        });
+        children.push(new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, rows: prodRows }));
+      }
+
       children.push(
         new Paragraph({
           spacing: { before: 220, after: 80 },
@@ -569,7 +719,10 @@ export async function exportRecipesToWord(options: RecipeExportOptions) {
         }),
         new TableRow({
           children: [
-            makeCell(`Biaya Pengolahan (${r.isTimerMode ? `${r.prodMinutes} menit` : 'manual'})`, { shade: 'FDFBF7' }),
+            makeCell(
+              `Biaya Pengolahan (${s.hasTimedRow ? `Total ${formatDurationLabel(s.totalMinutes)}` : 'biaya tetap'})`,
+              { shade: 'FDFBF7' }
+            ),
             makeCell(formatRp(s.subProduction), { shade: 'FDFBF7', align: AlignmentType.RIGHT }),
           ],
         }),
@@ -593,6 +746,54 @@ export async function exportRecipesToWord(options: RecipeExportOptions) {
         }),
       ];
       children.push(new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, rows: costRows }));
+    } else {
+      const timedRows = s.resolvedProduction.filter((p) => p.costType === 'hourly' && p.minutes > 0);
+      if (timedRows.length > 0) {
+        children.push(
+          new Paragraph({
+            spacing: { before: 200, after: 80 },
+            children: [
+              new TextRun({
+                text: 'Jadwal Waktu Produksi',
+                bold: true,
+                color: '231A16',
+                size: 23,
+                font: 'Georgia',
+              }),
+            ],
+          })
+        );
+        const schedRows: TableRow[] = [
+          new TableRow({
+            children: [
+              makeCell('Tahap', { bold: true, shade: 'F7F1E7', widthPct: 32 }),
+              makeCell('Aktivitas / Komponen', { bold: true, shade: 'F7F1E7', widthPct: 48 }),
+              makeCell('Durasi', { bold: true, shade: 'F7F1E7', widthPct: 20, align: AlignmentType.RIGHT }),
+            ],
+          }),
+        ];
+        timedRows.forEach((p) => {
+          schedRows.push(
+            new TableRow({
+              children: [
+                makeCell(p.stage || '-'),
+                makeCell(p.name),
+                makeCell(`${p.minutes} mnt`, { align: AlignmentType.RIGHT }),
+              ],
+            })
+          );
+        });
+        schedRows.push(
+          new TableRow({
+            children: [
+              makeCell('Total Gabungan', { bold: true, shade: 'FDFBF7' }),
+              makeCell('', { shade: 'FDFBF7' }),
+              makeCell(formatDurationLabel(s.totalMinutes), { bold: true, shade: 'FDFBF7', align: AlignmentType.RIGHT }),
+            ],
+          })
+        );
+        children.push(new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, rows: schedRows }));
+      }
     }
 
     // Cara Membuat
