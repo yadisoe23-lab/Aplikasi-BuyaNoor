@@ -101,6 +101,37 @@ export interface HppDraft {
   updatedAt?: Timestamp | null;
 }
 
+export type HppRecipeStatus = 'rencana' | 'dibuat';
+
+export interface HppRecipe {
+  id: string;
+  name: string;
+  category: ProductCategory;
+  status: HppRecipeStatus;
+  linkedProductId?: string;
+  yieldQty: number;
+  marginPercent: number;
+  prodMinutes: number;
+  isTimerMode: boolean;
+  ingredients: HppIngredientRow[];
+  packing: HppIngredientRow[];
+  production: HppProductionRow[];
+  instructions: string[];
+  prepNotes: string;
+  subIngredients: number;
+  subPacking: number;
+  subProduction: number;
+  totalBatch: number;
+  hppUnit: number;
+  recommendedPrice: number;
+  createdByName?: string;
+  createdByEmail?: string;
+  updatedByName?: string;
+  updatedByEmail?: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
 export type OrderStatus = 'pending' | 'processing' | 'ready' | 'completed' | 'cancelled';
 export type DeliveryType = 'pickup' | 'buyer_courier' | 'seller_delivery';
 export type LegacyDeliveryType = DeliveryType | 'delivery';

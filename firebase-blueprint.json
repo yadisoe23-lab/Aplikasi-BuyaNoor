@@ -93,6 +93,39 @@
       },
       "required": ["name", "category", "yieldQty", "marginPercent", "prodMinutes", "isTimerMode", "ingredients", "packing", "production", "updatedAt"]
     },
+    "HppRecipe": {
+      "title": "HppRecipe",
+      "description": "Koleksi resep tersimpan dari Kalkulator HPP beserta status pengerjaan, langkah cara membuat, dan catatan dapur.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "status": { "type": "string", "enum": ["rencana", "dibuat"] },
+        "linkedProductId": { "type": "string", "maxLength": 128 },
+        "yieldQty": { "type": "number" },
+        "marginPercent": { "type": "number" },
+        "prodMinutes": { "type": "number" },
+        "isTimerMode": { "type": "boolean" },
+        "ingredients": { "type": "array" },
+        "packing": { "type": "array" },
+        "production": { "type": "array" },
+        "instructions": { "type": "array" },
+        "prepNotes": { "type": "string", "maxLength": 1000 },
+        "subIngredients": { "type": "number" },
+        "subPacking": { "type": "number" },
+        "subProduction": { "type": "number" },
+        "totalBatch": { "type": "number" },
+        "hppUnit": { "type": "number" },
+        "recommendedPrice": { "type": "number" },
+        "createdByName": { "type": "string", "maxLength": 100 },
+        "createdByEmail": { "type": "string", "maxLength": 150 },
+        "updatedByName": { "type": "string", "maxLength": 100 },
+        "updatedByEmail": { "type": "string", "maxLength": 150 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "category", "status", "yieldQty", "marginPercent", "prodMinutes", "isTimerMode", "ingredients", "packing", "production", "instructions", "prepNotes", "subIngredients", "subPacking", "subProduction", "totalBatch", "hppUnit", "recommendedPrice", "createdAt", "updatedAt"]
+    },
     "OnlineOrder": {
       "title": "OnlineOrder",
       "description": "Pesanan online yang masuk dari Katalog Online Publik (berisi PII pelanggan, hanya dapat dibaca staf berizin).",
@@ -271,6 +304,10 @@
     "/hppDrafts/{draftId}": {
       "schema": { "$ref": "#/entities/HppDraft" },
       "description": "Draf kalkulator HPP tersimpan (privat Admin & Admin Kasir)."
+    },
+    "/hppRecipes/{recipeId}": {
+      "schema": { "$ref": "#/entities/HppRecipe" },
+      "description": "Koleksi resep HPP lengkap dengan langkah cara membuat dan status produksi (privat Admin & Admin Kasir)."
     },
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/OnlineOrder" },

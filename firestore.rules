@@ -171,6 +171,51 @@ service cloud.firestore {
       && isValidTimestamp(data.updatedAt);
     }
 
+    function isValidHppRecipe(data) {
+      return data.keys().hasAll([
+        'name', 'category', 'status', 'yieldQty', 'marginPercent', 'prodMinutes',
+        'isTimerMode', 'ingredients', 'packing', 'production', 'instructions', 'prepNotes',
+        'subIngredients', 'subPacking', 'subProduction', 'totalBatch', 'hppUnit', 'recommendedPrice',
+        'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'name', 'category', 'status', 'linkedProductId', 'yieldQty', 'marginPercent', 'prodMinutes',
+        'isTimerMode', 'ingredients', 'packing', 'production', 'instructions', 'prepNotes',
+        'subIngredients', 'subPacking', 'subProduction', 'totalBatch', 'hppUnit', 'recommendedPrice',
+        'createdByName', 'createdByEmail', 'updatedByName', 'updatedByEmail',
+        'createdAt', 'updatedAt'
+      ])
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+      && data.category is string && data.category.size() >= 1 && data.category.size() <= 40
+      && data.status in ['rencana', 'dibuat']
+      && (!('linkedProductId' in data) || (data.linkedProductId is string && (data.linkedProductId == '' || isValidId(data.linkedProductId))))
+      && data.yieldQty is number && data.yieldQty >= 1 && data.yieldQty <= 100000
+      && data.marginPercent is number && data.marginPercent >= 0 && data.marginPercent <= 1000
+      && data.prodMinutes is number && data.prodMinutes >= 0 && data.prodMinutes <= 10000
+      && data.isTimerMode is bool
+      && data.ingredients is list && data.ingredients.size() <= 60
+      && (data.ingredients.size() == 0 || data.ingredients[0] is map)
+      && data.packing is list && data.packing.size() <= 40
+      && (data.packing.size() == 0 || data.packing[0] is map)
+      && data.production is list && data.production.size() <= 40
+      && (data.production.size() == 0 || data.production[0] is map)
+      && data.instructions is list && data.instructions.size() <= 40
+      && (data.instructions.size() == 0 || (data.instructions[0] is string && data.instructions[0].size() <= 500))
+      && data.prepNotes is string && data.prepNotes.size() <= 1000
+      && data.subIngredients is number && data.subIngredients >= 0 && data.subIngredients <= 1000000000
+      && data.subPacking is number && data.subPacking >= 0 && data.subPacking <= 1000000000
+      && data.subProduction is number && data.subProduction >= 0 && data.subProduction <= 1000000000
+      && data.totalBatch is number && data.totalBatch >= 0 && data.totalBatch <= 1000000000
+      && data.hppUnit is number && data.hppUnit >= 0 && data.hppUnit <= 1000000000
+      && data.recommendedPrice is number && data.recommendedPrice >= 0 && data.recommendedPrice <= 1000000000
+      && (!('createdByName' in data) || (data.createdByName is string && data.createdByName.size() <= 100))
+      && (!('createdByEmail' in data) || (data.createdByEmail is string && data.createdByEmail.size() <= 150))
+      && (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() <= 100))
+      && (!('updatedByEmail' in data) || (data.updatedByEmail is string && data.updatedByEmail.size() <= 150))
+      && isValidTimestamp(data.createdAt)
+      && isValidTimestamp(data.updatedAt);
+    }
+
     function isValidOnlineOrder(data) {
       return data.keys().hasAll([
         'orderNumber', 'customerName', 'customerPhone', 'deliveryType',
@@ -408,6 +453,28 @@ service cloud.firestore {
       allow create: if isValidId(draftId) && isAdminKasir() && isValidHppDraft(incoming()) && incoming().updatedAt == request.time;
       allow update: if isValidId(draftId) && isAdminKasir() && isValidHppDraft(incoming()) && incoming().updatedAt == request.time;
       allow delete: if isValidId(draftId) && isAdminKasir();
+    }
+
+    // HPP recipe collection — strictly Admin & Admin Kasir (Kasir DENIED)
+    match /hppRecipes/{recipeId} {
+      allow get: if isValidId(recipeId) && isAdminKasir();
+      allow list: if isAdminKasir();
+      allow create: if isValidId(recipeId)
+        && isAdminKasir()
+        && isValidHppRecipe(incoming())
+        && (!('createdByEmail' in incoming()) || incoming().createdByEmail.lower() == authEmail())
+        && (!('updatedByEmail' in incoming()) || incoming().updatedByEmail.lower() == authEmail())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(recipeId)
+        && isAdminKasir()
+        && isValidHppRecipe(incoming())
+        && incoming().createdAt == existing().createdAt
+        && (!('createdByEmail' in incoming()) || incoming().createdByEmail == existing().get('createdByEmail', ''))
+        && (!('createdByName' in incoming()) || incoming().createdByName == existing().get('createdByName', ''))
+        && (!('updatedByEmail' in incoming()) || incoming().updatedByEmail.lower() == authEmail())
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(recipeId) && isAdminKasir();
     }
 
     // Online orders: public creates pending non-COD order; staff reads/updates with terminal-state lock & anti-spoofing; Admin/AdminKasir delete

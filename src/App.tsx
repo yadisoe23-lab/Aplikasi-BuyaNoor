@@ -61,6 +61,9 @@ import {
   type DeliveryType,
   type HppDraft,
   type HppIngredientRow,
+  type HppProductionRow,
+  type HppRecipe,
+  type HppRecipeStatus,
   type NotificationItem,
   type NotificationTargetTab,
   type OnlineOrder,
@@ -191,6 +194,8 @@ export default function App() {
   const [txLimit, setTxLimit] = useState(100);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [hppDraft, setHppDraft] = useState<HppDraft | null>(null);
+  const [hppRecipes, setHppRecipes] = useState<HppRecipe[]>([]);
+  const [hppRecipesLoading, setHppRecipesLoading] = useState(true);
   const [privateSettings, setPrivateSettings] = useState<PrivateSettings>(DEFAULT_PRIVATE_SETTINGS);
   const [staffSheetsConfig, setStaffSheetsConfig] = useState<StaffSheetsConfig>({
     sheetsWebhookUrl: '',
@@ -550,6 +555,8 @@ export default function App() {
       setBmhpMovements([]);
       setTransactions([]);
       setHppDraft(null);
+      setHppRecipes([]);
+      setHppRecipesLoading(false);
       return;
     }
 
@@ -593,6 +600,26 @@ export default function App() {
         },
         () => {
           // Belum ada draf tersimpan
+        }
+      )
+    );
+
+    setHppRecipesLoading(true);
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'hppRecipes'), orderBy('updatedAt', 'desc'), limit(200)),
+        (snap) => {
+          setHppRecipes(
+            snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<HppRecipe, 'id'>),
+            }))
+          );
+          setHppRecipesLoading(false);
+        },
+        (err) => {
+          setHppRecipesLoading(false);
+          handleFirestoreError(err, OperationType.LIST, 'hppRecipes');
         }
       )
     );
@@ -938,7 +965,23 @@ export default function App() {
     }
   };
 
-  // Handlers: HPP Draft & Save Batch
+  // Handlers: HPP Draft, Recipe Collection & Save Batch
+  const sanitizeRecipeRows = (rows: HppIngredientRow[]): HppIngredientRow[] =>
+    rows.map((r) => {
+      const clean: HppIngredientRow = {
+        name: String(r.name || '').trim() || 'Item',
+        qty: String(r.qty || ''),
+        cost: Number(r.cost) || 0,
+      };
+      if (typeof r.qtyAmount === 'number' && Number.isFinite(r.qtyAmount)) {
+        clean.qtyAmount = r.qtyAmount;
+      }
+      if (r.bmhpId) {
+        clean.bmhpId = r.bmhpId;
+      }
+      return clean;
+    });
+
   const handleSaveHppDraft = async (draft: Omit<HppDraft, 'id' | 'updatedAt'>) => {
     try {
       await setDoc(doc(db, 'hppDrafts', 'active'), {
@@ -948,6 +991,151 @@ export default function App() {
       showToast('Draf kalkulator HPP disimpan ke cloud.');
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'hppDrafts/active');
+    }
+  };
+
+  const handleSaveHppRecipe = async (
+    payload: {
+      name: string;
+      category: ProductCategory;
+      status: HppRecipeStatus;
+      yieldQty: number;
+      marginPercent: number;
+      prodMinutes: number;
+      isTimerMode: boolean;
+      ingredients: HppIngredientRow[];
+      packing: HppIngredientRow[];
+      production: HppProductionRow[];
+      instructions: string[];
+      prepNotes: string;
+      subIngredients: number;
+      subPacking: number;
+      subProduction: number;
+      totalBatch: number;
+      hppUnit: number;
+      recommendedPrice: number;
+    },
+    existingId?: string
+  ): Promise<string | null> => {
+    const cleanIngredients = sanitizeRecipeRows(payload.ingredients).slice(0, 60);
+    const cleanPacking = sanitizeRecipeRows(payload.packing).slice(0, 40);
+    const cleanProduction = payload.production.slice(0, 40).map((p) => ({
+      name: String(p.name || '').trim() || 'Biaya',
+      rateOrCost: Number(p.rateOrCost) || 0,
+    }));
+    const cleanInstructions = payload.instructions
+      .map((s) => String(s || '').trim().slice(0, 500))
+      .filter(Boolean)
+      .slice(0, 40);
+    const baseData = {
+      name: payload.name.trim().slice(0, 120) || 'Resep Baru',
+      category: payload.category.trim().slice(0, 40) || 'Umum',
+      status: payload.status,
+      yieldQty: Math.max(1, Math.min(100000, Number(payload.yieldQty) || 1)),
+      marginPercent: Math.max(0, Math.min(1000, Number(payload.marginPercent) || 0)),
+      prodMinutes: Math.max(0, Math.min(10000, Number(payload.prodMinutes) || 0)),
+      isTimerMode: Boolean(payload.isTimerMode),
+      ingredients: cleanIngredients,
+      packing: cleanPacking,
+      production: cleanProduction,
+      instructions: cleanInstructions,
+      prepNotes: payload.prepNotes.trim().slice(0, 1000),
+      subIngredients: Math.max(0, Math.round(payload.subIngredients || 0)),
+      subPacking: Math.max(0, Math.round(payload.subPacking || 0)),
+      subProduction: Math.max(0, Math.round(payload.subProduction || 0)),
+      totalBatch: Math.max(0, Math.round(payload.totalBatch || 0)),
+      hppUnit: Math.max(0, Math.round(payload.hppUnit || 0)),
+      recommendedPrice: Math.max(0, Math.round(payload.recommendedPrice || 0)),
+      updatedByName: activeUserName.slice(0, 100),
+      ...(activeUserEmail ? { updatedByEmail: activeUserEmail.slice(0, 150) } : {}),
+      updatedAt: serverTimestamp(),
+    };
+
+    try {
+      if (existingId) {
+        await updateDoc(doc(db, 'hppRecipes', existingId), baseData);
+        showToast(`Resep "${baseData.name}" berhasil diperbarui.`);
+        return existingId;
+      }
+      const newId = slugId('rcp');
+      await setDoc(doc(db, 'hppRecipes', newId), {
+        ...baseData,
+        createdByName: activeUserName.slice(0, 100),
+        ...(activeUserEmail ? { createdByEmail: activeUserEmail.slice(0, 150) } : {}),
+        createdAt: serverTimestamp(),
+      });
+      showToast(`Resep "${baseData.name}" disimpan ke Koleksi Resep.`);
+      return newId;
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        existingId ? OperationType.UPDATE : OperationType.CREATE,
+        existingId ? `hppRecipes/${existingId}` : 'hppRecipes'
+      );
+      showToast('Gagal menyimpan resep ke Koleksi Resep.', 'error');
+      return null;
+    }
+  };
+
+  const handleUpdateHppRecipeMeta = async (
+    recipeId: string,
+    patch: {
+      status: HppRecipeStatus;
+      instructions: string[];
+      prepNotes: string;
+    }
+  ) => {
+    try {
+      const cleanInstructions = patch.instructions
+        .map((s) => String(s || '').trim().slice(0, 500))
+        .filter(Boolean)
+        .slice(0, 40);
+      await updateDoc(doc(db, 'hppRecipes', recipeId), {
+        status: patch.status,
+        instructions: cleanInstructions,
+        prepNotes: patch.prepNotes.trim().slice(0, 1000),
+        updatedByName: activeUserName.slice(0, 100),
+        ...(activeUserEmail ? { updatedByEmail: activeUserEmail.slice(0, 150) } : {}),
+        updatedAt: serverTimestamp(),
+      });
+      showToast('Cara membuat & status resep berhasil disimpan.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `hppRecipes/${recipeId}`);
+      showToast('Gagal memperbarui cara membuat resep.', 'error');
+    }
+  };
+
+  const handleDuplicateHppRecipe = async (recipe: HppRecipe) => {
+    const copyName = `${recipe.name} (Salinan)`.slice(0, 120);
+    await handleSaveHppRecipe({
+      name: copyName,
+      category: recipe.category,
+      status: 'rencana',
+      yieldQty: recipe.yieldQty,
+      marginPercent: recipe.marginPercent,
+      prodMinutes: recipe.prodMinutes,
+      isTimerMode: recipe.isTimerMode,
+      ingredients: recipe.ingredients,
+      packing: recipe.packing,
+      production: recipe.production,
+      instructions: recipe.instructions,
+      prepNotes: recipe.prepNotes,
+      subIngredients: recipe.subIngredients,
+      subPacking: recipe.subPacking,
+      subProduction: recipe.subProduction,
+      totalBatch: recipe.totalBatch,
+      hppUnit: recipe.hppUnit,
+      recommendedPrice: recipe.recommendedPrice,
+    });
+  };
+
+  const handleDeleteHppRecipe = async (recipeId: string) => {
+    try {
+      await deleteDoc(doc(db, 'hppRecipes', recipeId));
+      showToast('Resep dihapus dari Koleksi Resep.', 'info');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `hppRecipes/${recipeId}`);
+      showToast('Gagal menghapus resep.', 'error');
     }
   };
 
@@ -2971,15 +3159,23 @@ export default function App() {
 
             {activeTab === 'hpp' && isAdminKasir && (
               <HppCalculatorView
+                storeName={publicConfig.storeName}
                 categories={activeCategories}
                 bmhpItems={bmhpItems}
                 savedDraft={hppDraft}
+                recipes={hppRecipes}
+                recipesLoading={hppRecipesLoading}
                 onSaveDraft={handleSaveHppDraft}
+                onSaveRecipe={handleSaveHppRecipe}
+                onUpdateRecipeMeta={handleUpdateHppRecipeMeta}
+                onDuplicateRecipe={handleDuplicateHppRecipe}
+                onDeleteRecipe={handleDeleteHppRecipe}
                 onSaveBatchToCatalog={handleSaveBatchToCatalog}
                 onSendToFlyer={(payload) => {
                   setFlyerSeed(payload);
                   setActiveTab('ai');
                 }}
+                onNotify={showToast}
               />
             )}
 

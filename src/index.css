@@ -47,16 +47,16 @@
   scrollbar-width: none;
 }
 
-/* Print thermal 80mm / PDF */
+/* Print thermal 80mm / Buku Resep A4 */
 @media print {
   body * {
     visibility: hidden;
   }
-  #printable-receipt,
-  #printable-receipt * {
+  body:not([data-print-mode="recipe-book"]) #printable-receipt,
+  body:not([data-print-mode="recipe-book"]) #printable-receipt * {
     visibility: visible;
   }
-  #printable-receipt {
+  body:not([data-print-mode="recipe-book"]) #printable-receipt {
     display: block !important;
     position: absolute;
     left: 0;
@@ -68,5 +68,34 @@
     color: #000 !important;
     box-shadow: none !important;
     border: none !important;
+  }
+
+  body[data-print-mode="recipe-book"] #printable-recipe-book,
+  body[data-print-mode="recipe-book"] #printable-recipe-book * {
+    visibility: visible;
+  }
+  body[data-print-mode="recipe-book"] #printable-recipe-book {
+    display: block !important;
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    max-width: none !important;
+    max-height: none !important;
+    overflow: visible !important;
+    margin: 0;
+    padding: 16mm 14mm;
+    background: #fff !important;
+    color: #231a16 !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+  .recipe-print-page {
+    break-before: page;
+    page-break-before: always;
+  }
+  .recipe-print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 }
